@@ -53,6 +53,10 @@ function toMarket(value: unknown): MarketType {
 }
 
 function normalizeWatchlistItem(raw: Record<string, unknown>): WatchlistItem {
+  const inst3dNetLots = toNullableNumber(
+    raw.inst3dNetLots ?? raw.inst3dLots ?? raw.instNetLots ?? raw.instNet3d
+  );
+
   return {
     market: toMarket(raw.market),
     code: normalizeStockCode(raw.code),
@@ -61,6 +65,10 @@ function normalizeWatchlistItem(raw: Record<string, unknown>): WatchlistItem {
     entryPrice: toNullableNumber(raw.entryPrice),
     takeProfitPrice: toNullableNumber(raw.takeProfitPrice),
     stopLossPrice: toNullableNumber(raw.stopLossPrice),
+    invalidationPrice: toNullableNumber(raw.invalidationPrice),
+    inst3dNetLots,
+    instSummary: String(raw.instSummary ?? '').trim(),
+    volumePriceTag: String(raw.volumePriceTag ?? '').trim(),
     notifiedStatus: String(raw.notifiedStatus ?? '').trim(),
     lastNotifiedAt: String(raw.lastNotifiedAt ?? '').trim(),
     note: String(raw.note ?? '').trim(),
@@ -186,6 +194,11 @@ export async function upsertStock(data: UpsertStockPayload): Promise<void> {
     stopLossPrice: data.stopLossPrice === '' ? '' : Number(data.stopLossPrice),
     note: data.note.trim(),
   };
+
+  if (data.invalidationPrice !== undefined) {
+    cleanData.invalidationPrice =
+      data.invalidationPrice === '' ? '' : Number(data.invalidationPrice);
+  }
 
   await postGas({
     action: 'upsertStock',

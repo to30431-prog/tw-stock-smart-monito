@@ -1,24 +1,43 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   BellOff,
   BellRing,
   CandlestickChart,
+  ChevronDown,
+  ChevronUp,
   Edit3,
   Loader2,
   Plus,
   RefreshCw,
   Search,
+  ShieldAlert,
   StickyNote,
   Trash2,
 } from 'lucide-react';
-import type { SelectedChartStock, UpsertStockPayload, WatchlistItem } from '../types';
-import { calcDistancePct, evaluatePriceAlerts, formatPrice } from '../utils/stockHelpers';
+import { fetchKlineData, type CandlePoint } from '../api/klineApi';
+import type {
+  CandidateItem,
+  SelectedChartStock,
+  UpsertStockPayload,
+  WatchlistItem,
+} from '../types';
+import { evaluatePassiveEntrySignal, type PassiveSignalLevel } from '../utils/entrySignal';
+import {
+  calcDistancePct,
+  evaluatePriceAlerts,
+  formatPrice,
+  formatSignedLots,
+} from '../utils/stockHelpers';
 import { DisciplineChecklist } from './DisciplineChecklist';
 import { StockModal, type StockModalPrefill } from './StockModal';
 import { TradingViewChart } from './TradingViewChart';
 
+// 模組層級快取，避免分頁切換時重複抓取相同股票 K 線
+const cardKlineCache = new Map<string, CandlePoint[]>();
+
 interface WatchlistTabProps {
   watchlist: WatchlistItem[];
+  candidates?: CandidateItem[];
   selectedStock: SelectedChartStock | null;
   onSelectStock: (stock: SelectedChartStock) => void;
   refreshing: boolean;
@@ -28,8 +47,23 @@ interface WatchlistTabProps {
   onResetAlert: (code: string) => Promise<void>;
 }
 
+const SIGNAL_STYLES: Record<PassiveSignalLevel, string> = {
+  ready: 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25',
+  watch: 'border-amber-500/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25',
+  invalid: 'border-rose-500/45 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25',
+  waiting: 'border-sky-500/40 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20',
+};
+
+const SIGNAL_REASON_STYLES: Record<PassiveSignalLevel, string> = {
+  ready: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200',
+  watch: 'border-amber-500/30 bg-amber-500/10 text-amber-200',
+  invalid: 'border-rose-500/30 bg-rose-500/10 text-rose-200',
+  waiting: 'border-sky-500/25 bg-sky-500/10 text-sky-200',
+};
+
 export function WatchlistTab({
   watchlist,
+  candidates = [],
   selectedStock,
   onSelectStock,
   refreshing,
@@ -44,6 +78,51 @@ export function WatchlistTab({
   const [prefillStock, setPrefillStock] = useState<StockModalPrefill | null>(null);
   const [autoQueryAdvisor, setAutoQueryAdvisor] = useState(false);
   const [busyCode, setBusyCode] = useState<string | null>(null);
+  const [expandedReasonCode, setExpandedReasonCode] = useState<string | null>(null);
+  const [klineMap, setKlineMap] = useState<Record<string, CandlePoint[]>>(() =>
+    Object.fromEntries(cardKlineCache.entries())
+  );
+
+  // 潛力名單中若有對應代號的法人數據，作為籌碼安全備援
+  const candidateInstMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of candidates) {
+      if (c.instNetLots !== null && !map.has(c.code)) {
+        map.set(c.code, c.instNetLots);
+      }
+    }
+    return map;
+  }, [candidates]);
+
+  // 背景靜默載入自選股近 3 個月日線以計算均線、量價標籤與被動進場燈號
+  useEffect(() => {
+    let cancelled = false;
+    const missing = watchlist.filter((item) => !cardKlineCache.has(item.code));
+    if (missing.length === 0) return;
+
+    Promise.allSettled(
+      missing.map(async (item) => {
+        const res = await fetchKlineData(item.code, item.market, '3mo');
+        cardKlineCache.set(item.code, res.candles);
+        return [item.code, res.candles] as const;
+      })
+    ).then((results) => {
+      if (cancelled) return;
+      const updates: Record<string, CandlePoint[]> = {};
+      for (const r of results) {
+        if (r.status === 'fulfilled') {
+          updates[r.value[0]] = r.value[1];
+        }
+      }
+      if (Object.keys(updates).length > 0) {
+        setKlineMap((prev) => ({ ...prev, ...updates }));
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [watchlist]);
 
   const filteredList = watchlist.filter((item) => {
     const q = searchTerm.trim().toLowerCase();
@@ -221,6 +300,15 @@ export function WatchlistTab({
               const tpDist = calcDistancePct(item.currentPrice, item.takeProfitPrice);
               const slDist = calcDistancePct(item.currentPrice, item.stopLossPrice);
 
+              const effectiveInstLots =
+                item.inst3dNetLots ?? candidateInstMap.get(item.code) ?? null;
+              const enrichedItem: WatchlistItem =
+                effectiveInstLots !== item.inst3dNetLots
+                  ? { ...item, inst3dNetLots: effectiveInstLots }
+                  : item;
+              const signal = evaluatePassiveEntrySignal(enrichedItem, klineMap[item.code]);
+              const isReasonOpen = expandedReasonCode === item.code;
+
               return (
                 <article
                   key={item.code}
@@ -231,7 +319,7 @@ export function WatchlistTab({
                       : 'border-slate-800/90 bg-[#0d1321] hover:border-slate-700 hover:bg-[#10182a]'
                   }`}
                 >
-                  {/* 頂部：股票標題 + 現價 */}
+                  {/* 頂部：股票標題 + 被動進場燈號 + 現價 */}
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -250,6 +338,28 @@ export function WatchlistTab({
                         >
                           {item.market}
                         </span>
+
+                        {/* 被動進場燈號徽章（點擊展開判斷理由） */}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setExpandedReasonCode((prev) =>
+                              prev === item.code ? null : item.code
+                            );
+                          }}
+                          title="點擊查看燈號判斷理由"
+                          className={`inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 text-[11px] font-bold transition ${
+                            SIGNAL_STYLES[signal.level]
+                          }`}
+                        >
+                          <span>{signal.badgeText}</span>
+                          {isReasonOpen ? (
+                            <ChevronUp className="h-3 w-3 opacity-80" />
+                          ) : (
+                            <ChevronDown className="h-3 w-3 opacity-80" />
+                          )}
+                        </button>
                       </div>
 
                       {/* 到價狀態徽章 */}
@@ -288,6 +398,68 @@ export function WatchlistTab({
                         {formatPrice(item.currentPrice)}
                       </div>
                     </div>
+                  </div>
+
+                  {/* 點擊燈號展開的 1 句簡短判斷理由 */}
+                  {isReasonOpen && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className={`mt-2.5 rounded-xl border px-3 py-2 text-xs leading-relaxed ${
+                        SIGNAL_REASON_STYLES[signal.level]
+                      }`}
+                    >
+                      {signal.reason}
+                    </div>
+                  )}
+
+                  {/* 籌碼與量價精簡顯示列 */}
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-800/80 bg-slate-900/50 px-2.5 py-1.5 text-[11px]">
+                    {/* 三大法人摘要 */}
+                    {item.instSummary ? (
+                      <span className="font-medium text-slate-200">{item.instSummary}</span>
+                    ) : effectiveInstLots !== null ? (
+                      <span className="font-mono font-semibold tabular-nums">
+                        <span className="text-slate-400">
+                          {item.inst3dNetLots !== null ? '法人3日: ' : '法人: '}
+                        </span>
+                        <span
+                          className={
+                            effectiveInstLots > 0
+                              ? 'text-rose-400'
+                              : effectiveInstLots < 0
+                                ? 'text-emerald-400'
+                                : 'text-slate-300'
+                          }
+                        >
+                          {formatSignedLots(effectiveInstLots)}張
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">籌碼：待盤後同步</span>
+                    )}
+
+                    {/* 量價狀態標籤 */}
+                    {signal.volumePrice && (
+                      <span
+                        className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${
+                          signal.volumePrice.tone === 'warning'
+                            ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                            : signal.volumePrice.tone === 'positive'
+                              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                              : 'border-slate-700 bg-slate-800/80 text-slate-300'
+                        }`}
+                      >
+                        {signal.volumePrice.label}
+                      </span>
+                    )}
+
+                    {/* 選填失效防守價 */}
+                    {item.invalidationPrice !== null && item.invalidationPrice > 0 && (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-300 tabular-nums">
+                        <ShieldAlert className="h-3 w-3" />
+                        <span>失效價 {formatPrice(item.invalidationPrice)}</span>
+                      </span>
+                    )}
                   </div>
 
                   {/* 價位三欄 */}

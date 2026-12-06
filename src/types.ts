@@ -8,6 +8,10 @@ export interface WatchlistItem {
   entryPrice: number | null;
   takeProfitPrice: number | null;
   stopLossPrice: number | null;
+  invalidationPrice: number | null;
+  inst3dNetLots: number | null;
+  instSummary: string;
+  volumePriceTag: string;
   notifiedStatus: string;
   lastNotifiedAt: string;
   note: string;
@@ -20,6 +24,7 @@ export interface UpsertStockPayload {
   entryPrice: number | '';
   takeProfitPrice: number | '';
   stopLossPrice: number | '';
+  invalidationPrice?: number | '';
   note: string;
 }
 

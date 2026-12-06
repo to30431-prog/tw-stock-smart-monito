@@ -330,6 +330,7 @@ export default function App() {
             {activeTab === 'watchlist' && (
               <WatchlistTab
                 watchlist={watchlist}
+                candidates={candidates}
                 selectedStock={selectedStock}
                 onSelectStock={setSelectedStock}
                 refreshing={refreshing}
