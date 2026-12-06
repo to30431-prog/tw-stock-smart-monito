@@ -63,7 +63,7 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 3200);
+    const timer = window.setTimeout(() => setToast(null), 4000);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
@@ -123,13 +123,18 @@ export default function App() {
   };
 
   const handleRefreshFundamentals = async () => {
+    if (refreshingFundamentals) return;
     setRefreshingFundamentals(true);
     try {
-      const triggered = await refreshFundamentals();
-      const fresh = await fetchAllData();
-      setWatchlist(fresh.watchlist);
-      setCandidates(fresh.candidates);
-      setSettings(fresh.settings);
+      const result = await refreshFundamentals();
+      if (result.ok && result.watchlist) {
+        setWatchlist(result.watchlist);
+      } else {
+        const fresh = await fetchAllData();
+        setWatchlist(fresh.watchlist);
+        setCandidates(fresh.candidates);
+        setSettings(fresh.settings);
+      }
       setLastUpdated(
         new Date().toLocaleTimeString('zh-TW', {
           hour: '2-digit',
@@ -137,12 +142,10 @@ export default function App() {
           second: '2-digit',
         })
       );
-      showToast(
-        'success',
-        triggered ? '已更新基本面與籌碼資料' : '已重新同步最新試算表資料'
-      );
+      showToast('success', '✅ 基本面與燈號已更新');
     } catch (err) {
-      showToast('error', err instanceof Error ? err.message : '更新基本面失敗');
+      const detail = err instanceof Error && err.message ? `（${err.message}）` : '';
+      showToast('error', `❌ 基本面更新失敗，請稍後再試${detail}`);
     } finally {
       setRefreshingFundamentals(false);
     }

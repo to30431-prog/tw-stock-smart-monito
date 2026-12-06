@@ -259,14 +259,14 @@ export function WatchlistTab({
             {onRefreshFundamentals && (
               <button
                 type="button"
-                onClick={onRefreshFundamentals}
+                onClick={() => void onRefreshFundamentals()}
                 disabled={refreshingFundamentals}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 active:scale-[0.98] disabled:opacity-60 sm:text-sm"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm"
               >
                 {refreshingFundamentals && (
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
                 )}
-                <span>{refreshingFundamentals ? '更新中...' : '📊 更新基本面'}</span>
+                <span>{refreshingFundamentals ? '⏳ 基本面更新中...' : '📊 更新基本面'}</span>
               </button>
             )}
 

@@ -126,17 +126,33 @@ async function parseGasResponse<T>(res: Response): Promise<T> {
   return json as T;
 }
 
-async function postGas(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
-  // 必須使用 text/plain;charset=utf-8 避開 Google Apps Script CORS Preflight
-  const res = await fetch(API_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'text/plain;charset=utf-8',
-    },
-    body: JSON.stringify(payload),
-    redirect: 'follow',
-  });
-  return parseGasResponse<Record<string, unknown>>(res);
+async function postGas(
+  payload: Record<string, unknown>,
+  timeoutMs = 30000
+): Promise<Record<string, unknown>> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    // 必須使用 text/plain;charset=utf-8 避開 Google Apps Script CORS Preflight
+    const res = await fetch(API_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: JSON.stringify(payload),
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    return await parseGasResponse<Record<string, unknown>>(res);
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('連線逾時，請稍後再試');
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 export async function fetchAllData(): Promise<AllDataResponse> {
@@ -260,14 +276,37 @@ export async function updateSettings(settings: SettingsData): Promise<void> {
   });
 }
 
-export async function refreshFundamentals(): Promise<boolean> {
-  try {
-    await postGas({
+export interface RefreshFundamentalsResult {
+  ok: boolean;
+  watchlist: WatchlistItem[] | null;
+}
+
+export async function refreshFundamentals(): Promise<RefreshFundamentalsResult> {
+  const raw = await postGas(
+    {
       action: 'refreshFundamentals',
-    });
-    return true;
-  } catch {
-    // 若後端尚未實作 refreshFundamentals，由呼叫端回退重新拉取 GET ?action=all
-    return false;
+    },
+    30000
+  );
+
+  if (raw.ok === false) {
+    const message =
+      typeof raw.error === 'string' && raw.error
+        ? raw.error
+        : typeof raw.message === 'string' && raw.message
+          ? raw.message
+          : '後端回應更新失敗';
+    throw new Error(message);
   }
+
+  const list = Array.isArray(raw.watchlist)
+    ? raw.watchlist
+        .map((item) => normalizeWatchlistItem((item ?? {}) as Record<string, unknown>))
+        .filter((item) => item.code !== '')
+    : null;
+
+  return {
+    ok: raw.ok === undefined ? true : Boolean(raw.ok),
+    watchlist: list,
+  };
 }
