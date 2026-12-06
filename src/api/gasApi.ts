@@ -194,10 +194,38 @@ export async function upsertStock(data: UpsertStockPayload): Promise<void> {
 }
 
 export async function deleteStock(code: string): Promise<void> {
-  await postGas({
-    action: 'deleteStock',
-    code: normalizeStockCode(code),
-  });
+  const padded = normalizeStockCode(code);
+  const unpadded = /^\d+$/.test(padded) ? String(Number(padded)) : padded;
+
+  if (unpadded === padded) {
+    await postGas({
+      action: 'deleteStock',
+      code: padded,
+    });
+    return;
+  }
+
+  // 若代號含有前導零（如 0050 vs 50），同時嘗試補零與未補零版本，避免試算表數字格式漏刪
+  const targets = [padded, unpadded];
+  let lastError: unknown = null;
+  let succeeded = false;
+
+  for (const targetCode of targets) {
+    try {
+      await postGas({
+        action: 'deleteStock',
+        code: targetCode,
+        altCode: targetCode === padded ? unpadded : padded,
+      });
+      succeeded = true;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  if (!succeeded && lastError) {
+    throw lastError;
+  }
 }
 
 export async function resetAlert(code: string): Promise<void> {

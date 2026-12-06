@@ -153,10 +153,29 @@ export default function App() {
 
   const handleDeleteStock = async (code: string) => {
     try {
-      await deleteStock(code);
-      await loadAll(false);
-      setSelectedStock((prev) => (prev?.code === code ? null : prev));
-      showToast('success', `已移除追蹤股票 ${code}`);
+      const normalizedCode = normalizeStockCode(code);
+      await deleteStock(normalizedCode);
+      // 強制重新呼叫 GET ?action=all 從試算表同步最新 watchlist
+      const fresh = await fetchAllData();
+      setWatchlist(fresh.watchlist);
+      setCandidates(fresh.candidates);
+      setSettings(fresh.settings);
+      setLastUpdated(
+        new Date().toLocaleTimeString('zh-TW', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+      );
+      setSelectedStock((prev) => {
+        if (!prev || prev.code !== normalizedCode) return prev;
+        if (fresh.watchlist.length > 0) {
+          const first = fresh.watchlist[0];
+          return { market: first.market, code: first.code, name: first.name };
+        }
+        return null;
+      });
+      showToast('success', `已移除追蹤股票 ${normalizedCode}`);
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : '刪除失敗');
     }
