@@ -91,10 +91,22 @@ export function WatchlistTab({
     });
   };
 
+  const selectedWatchlistItem = selectedStock
+    ? watchlist.find((item) => item.code === selectedStock.code) ?? null
+    : null;
+
+  const targetPrices = selectedWatchlistItem
+    ? {
+        entryPrice: selectedWatchlistItem.entryPrice,
+        takeProfitPrice: selectedWatchlistItem.takeProfitPrice,
+        stopLossPrice: selectedWatchlistItem.stopLossPrice,
+      }
+    : null;
+
   return (
     <div className="space-y-4">
       {/* 互動式技術分析 K 線圖 */}
-      <TradingViewChart stock={selectedStock} />
+      <TradingViewChart stock={selectedStock} targetPrices={targetPrices} />
 
       {/* 下單前防衝動 3 題檢查表 */}
       <DisciplineChecklist />

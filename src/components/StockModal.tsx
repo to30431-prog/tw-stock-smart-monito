@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Loader2, X } from 'lucide-react';
 import type { MarketType, UpsertStockPayload, WatchlistItem } from '../types';
+import { normalizeStockCode } from '../utils/stockHelpers';
 
 interface StockModalProps {
   isOpen: boolean;
@@ -50,9 +51,9 @@ export function StockModal({ isOpen, editingStock, onClose, onSubmit }: StockMod
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const trimmedCode = code.trim();
+    const trimmedCode = normalizeStockCode(code);
     if (!trimmedCode) {
-      setError('請輸入股票代號（例如 2330、2344）');
+      setError('請輸入股票代號（例如 0050、2330、2344）');
       return;
     }
 

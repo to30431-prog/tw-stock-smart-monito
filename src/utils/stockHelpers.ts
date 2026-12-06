@@ -1,7 +1,16 @@
 import type { MarketType, WatchlistItem } from '../types';
 
+export function normalizeStockCode(raw: unknown): string {
+  const cleaned = String(raw ?? '').trim().toUpperCase();
+  if (!cleaned) return '';
+  if (/^\d+$/.test(cleaned) && cleaned.length < 4) {
+    return cleaned.padStart(4, '0');
+  }
+  return cleaned;
+}
+
 export function getTradingViewSymbol(market: MarketType, code: string): string {
-  const cleanCode = code.trim();
+  const cleanCode = normalizeStockCode(code);
   return market === 'OTC' ? `TPEX:${cleanCode}` : `TWSE:${cleanCode}`;
 }
 

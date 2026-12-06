@@ -6,6 +6,7 @@ import type {
   UpsertStockPayload,
   WatchlistItem,
 } from '../types';
+import { normalizeStockCode } from '../utils/stockHelpers';
 
 export const DEFAULT_GAS_API_URL =
   'https://script.google.com/macros/s/AKfycbyDE2V7GSdxPTFlt4tWbbtPSu583ASrWu7l33kXmK_AZmIiU9FBhFcx7J7GXMJTTAAn/exec';
@@ -54,7 +55,7 @@ function toMarket(value: unknown): MarketType {
 function normalizeWatchlistItem(raw: Record<string, unknown>): WatchlistItem {
   return {
     market: toMarket(raw.market),
-    code: String(raw.code ?? '').trim(),
+    code: normalizeStockCode(raw.code),
     name: String(raw.name ?? '').trim(),
     currentPrice: toNullableNumber(raw.currentPrice),
     entryPrice: toNullableNumber(raw.entryPrice),
@@ -70,7 +71,7 @@ function normalizeCandidateItem(raw: Record<string, unknown>): CandidateItem {
   return {
     date: String(raw.date ?? '').trim(),
     market: toMarket(raw.market),
-    code: String(raw.code ?? '').trim(),
+    code: normalizeStockCode(raw.code),
     name: String(raw.name ?? '').trim(),
     close: toNullableNumber(raw.close),
     changePct: toNullableNumber(raw.changePct),
@@ -176,7 +177,7 @@ export async function refreshWatchlistQuotes(): Promise<WatchlistItem[]> {
 export async function upsertStock(data: UpsertStockPayload): Promise<void> {
   const cleanData: Record<string, unknown> = {
     market: data.market,
-    code: data.code.trim(),
+    code: normalizeStockCode(data.code),
     name: data.name.trim(),
     entryPrice: data.entryPrice === '' ? '' : Number(data.entryPrice),
     takeProfitPrice: data.takeProfitPrice === '' ? '' : Number(data.takeProfitPrice),
@@ -193,14 +194,14 @@ export async function upsertStock(data: UpsertStockPayload): Promise<void> {
 export async function deleteStock(code: string): Promise<void> {
   await postGas({
     action: 'deleteStock',
-    code: code.trim(),
+    code: normalizeStockCode(code),
   });
 }
 
 export async function resetAlert(code: string): Promise<void> {
   await postGas({
     action: 'resetAlert',
-    code: code.trim(),
+    code: normalizeStockCode(code),
   });
 }
 

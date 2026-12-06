@@ -21,6 +21,7 @@ import {
 import { CandidatesTab } from './components/CandidatesTab';
 import { SettingsTab } from './components/SettingsTab';
 import { WatchlistTab } from './components/WatchlistTab';
+import { normalizeStockCode } from './utils/stockHelpers';
 import type {
   CandidateItem,
   SelectedChartStock,
@@ -125,7 +126,7 @@ export default function App() {
       await loadAll(false);
       setSelectedStock({
         market: payload.market,
-        code: payload.code.trim(),
+        code: normalizeStockCode(payload.code),
         name: payload.name.trim(),
       });
       showToast('success', `已儲存 ${payload.name || payload.code} 至追蹤清單`);
