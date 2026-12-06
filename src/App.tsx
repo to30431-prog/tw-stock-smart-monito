@@ -1,0 +1,359 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  AlertCircle,
+  CheckCircle2,
+  LineChart,
+  Loader2,
+  RefreshCw,
+  Settings,
+  Sparkles,
+} from 'lucide-react';
+import {
+  DEFAULT_SETTINGS,
+  deleteStock,
+  fetchAllData,
+  refreshWatchlistQuotes,
+  resetAlert,
+  updateSettings,
+  upsertStock,
+} from './api/gasApi';
+import { CandidatesTab } from './components/CandidatesTab';
+import { SettingsTab } from './components/SettingsTab';
+import { WatchlistTab } from './components/WatchlistTab';
+import type {
+  CandidateItem,
+  SelectedChartStock,
+  SettingsData,
+  TabKey,
+  UpsertStockPayload,
+  WatchlistItem,
+} from './types';
+
+interface ToastMessage {
+  type: 'success' | 'error';
+  text: string;
+}
+
+const NAV_ITEMS: { key: TabKey; label: string; shortLabel: string; icon: typeof LineChart }[] = [
+  { key: 'watchlist', label: '我的追蹤與圖表', shortLabel: '自選看盤', icon: LineChart },
+  { key: 'candidates', label: '低基期潛力股', shortLabel: '潛力名單', icon: Sparkles },
+  { key: 'settings', label: '篩選與通知設定', shortLabel: '參數設定', icon: Settings },
+];
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<TabKey>('watchlist');
+  const [watchlist, setWatchlist] = useState<WatchlistItem[]>([]);
+  const [candidates, setCandidates] = useState<CandidateItem[]>([]);
+  const [settings, setSettings] = useState<SettingsData>(DEFAULT_SETTINGS);
+  const [selectedStock, setSelectedStock] = useState<SelectedChartStock | null>(null);
+
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<string>('');
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const showToast = useCallback((type: ToastMessage['type'], text: string) => {
+    setToast({ type, text });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 3200);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  const loadAll = useCallback(async (showSpinner = true) => {
+    if (showSpinner) setLoading(true);
+    setError(null);
+    try {
+      const data = await fetchAllData();
+      setWatchlist(data.watchlist);
+      setCandidates(data.candidates);
+      setSettings(data.settings);
+      setLastUpdated(
+        new Date().toLocaleTimeString('zh-TW', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+      );
+
+      setSelectedStock((prev) => {
+        if (prev) return prev;
+        if (data.watchlist.length > 0) {
+          const first = data.watchlist[0];
+          return { market: first.market, code: first.code, name: first.name };
+        }
+        return null;
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '無法連線至後端資料庫');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAll(true);
+  }, [loadAll]);
+
+  const handleRefreshQuotes = async () => {
+    setRefreshing(true);
+    try {
+      const updated = await refreshWatchlistQuotes();
+      setWatchlist(updated);
+      setLastUpdated(
+        new Date().toLocaleTimeString('zh-TW', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+      );
+      showToast('success', '已刷新即時報價');
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '刷新報價失敗');
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handleUpsertStock = async (payload: UpsertStockPayload) => {
+    try {
+      await upsertStock(payload);
+      await loadAll(false);
+      setSelectedStock({
+        market: payload.market,
+        code: payload.code.trim(),
+        name: payload.name.trim(),
+      });
+      showToast('success', `已儲存 ${payload.name || payload.code} 至追蹤清單`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '儲存股票失敗';
+      showToast('error', msg);
+      throw err;
+    }
+  };
+
+  const handleDeleteStock = async (code: string) => {
+    try {
+      await deleteStock(code);
+      await loadAll(false);
+      setSelectedStock((prev) => (prev?.code === code ? null : prev));
+      showToast('success', `已移除追蹤股票 ${code}`);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '刪除失敗');
+    }
+  };
+
+  const handleResetAlert = async (code: string) => {
+    try {
+      await resetAlert(code);
+      await loadAll(false);
+      showToast('success', `已重置 ${code} 的到價提醒狀態`);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '重置提醒失敗');
+    }
+  };
+
+  const handleSaveSettings = async (nextSettings: SettingsData) => {
+    try {
+      await updateSettings(nextSettings);
+      setSettings(nextSettings);
+      showToast('success', '設定已成功寫回 Google 試算表');
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '儲存設定失敗');
+    }
+  };
+
+  const handleViewCandidateChart = (stock: SelectedChartStock) => {
+    setSelectedStock(stock);
+    setActiveTab('watchlist');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const watchlistCodes = useMemo(
+    () => new Set(watchlist.map((item) => item.code)),
+    [watchlist]
+  );
+
+  return (
+    <div className="min-h-screen bg-[#090d16] text-slate-100 pb-24 md:pb-10">
+      {/* 頂部導覽列 */}
+      <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#090d16]/90 backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600 text-white shadow-md shadow-sky-500/20">
+              <Activity className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="truncate text-sm font-bold tracking-tight text-white sm:text-base">
+                台股智能盯盤與低基期選股助手
+              </h1>
+              <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                <span
+                  className={`inline-block h-1.5 w-1.5 rounded-full ${
+                    settings.enableAlert ? 'bg-emerald-400' : 'bg-slate-500'
+                  }`}
+                />
+                <span>{settings.enableAlert ? '盤中提醒啟用中' : '盤中提醒已暫停'}</span>
+                {lastUpdated && <span className="hidden sm:inline">・更新於 {lastUpdated}</span>}
+              </div>
+            </div>
+          </div>
+
+          {/* 桌面版分頁切換 */}
+          <nav className="hidden items-center gap-1 rounded-xl border border-slate-800 bg-[#0d1321] p-1 md:flex">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setActiveTab(item.key)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+                    active
+                      ? 'bg-sky-500 text-slate-950 shadow-sm'
+                      : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  <span>{item.label}</span>
+                  {item.key === 'candidates' && candidates.length > 0 && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
+                        active ? 'bg-slate-950/20 text-slate-950' : 'bg-amber-500/20 text-amber-300'
+                      }`}
+                    >
+                      {candidates.length}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* 重新載入按鈕 */}
+          <button
+            type="button"
+            onClick={() => loadAll(false)}
+            disabled={loading || refreshing}
+            title="重新同步全部資料"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-800 bg-[#0d1321] text-slate-300 transition hover:border-slate-700 hover:text-white disabled:opacity-50"
+          >
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin text-sky-400' : ''}`} />
+          </button>
+        </div>
+      </header>
+
+      {/* Toast 通知 */}
+      {toast && (
+        <div className="fixed left-1/2 top-16 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2">
+          <div
+            className={`flex items-center gap-2 rounded-xl border px-4 py-3 text-sm font-medium shadow-xl backdrop-blur-md ${
+              toast.type === 'success'
+                ? 'border-emerald-500/40 bg-emerald-950/90 text-emerald-200'
+                : 'border-rose-500/40 bg-rose-950/90 text-rose-200'
+            }`}
+          >
+            {toast.type === 'success' ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+            ) : (
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+            )}
+            <span className="truncate">{toast.text}</span>
+          </div>
+        </div>
+      )}
+
+      {/* 主要內容區 */}
+      <main className="mx-auto max-w-6xl px-4 pt-4">
+        {error && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-500/40 bg-rose-500/10 px-4 py-3.5 text-sm text-rose-200">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+              <span>{error}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => loadAll(true)}
+              className="rounded-lg bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-100 transition hover:bg-rose-500/30"
+            >
+              重新連線
+            </button>
+          </div>
+        )}
+
+        {loading ? (
+          <div className="flex flex-col items-center justify-center py-24 text-slate-400">
+            <Loader2 className="mb-3 h-8 w-8 animate-spin text-sky-400" />
+            <p className="text-sm font-medium">正在同步台股追蹤清單與潛力股資料...</p>
+          </div>
+        ) : (
+          <>
+            {activeTab === 'watchlist' && (
+              <WatchlistTab
+                watchlist={watchlist}
+                selectedStock={selectedStock}
+                onSelectStock={setSelectedStock}
+                refreshing={refreshing}
+                onRefreshQuotes={handleRefreshQuotes}
+                onUpsertStock={handleUpsertStock}
+                onDeleteStock={handleDeleteStock}
+                onResetAlert={handleResetAlert}
+              />
+            )}
+
+            {activeTab === 'candidates' && (
+              <CandidatesTab
+                candidates={candidates}
+                watchlistCodes={watchlistCodes}
+                onQuickAdd={handleUpsertStock}
+                onViewChart={handleViewCandidateChart}
+              />
+            )}
+
+            {activeTab === 'settings' && (
+              <SettingsTab settings={settings} onSaveSettings={handleSaveSettings} />
+            )}
+          </>
+        )}
+      </main>
+
+      {/* 手機版底部固定導覽列（單手操作友善） */}
+      <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-800/90 bg-[#0b1120]/95 backdrop-blur-md pb-safe md:hidden">
+        <div className="grid grid-cols-3">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => setActiveTab(item.key)}
+                className={`relative flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-semibold transition ${
+                  active ? 'text-sky-400' : 'text-slate-400 active:text-slate-200'
+                }`}
+              >
+                {active && (
+                  <span className="absolute top-0 h-0.5 w-12 rounded-full bg-sky-400" />
+                )}
+                <div className="relative">
+                  <Icon className="h-5 w-5" />
+                  {item.key === 'candidates' && candidates.length > 0 && (
+                    <span className="absolute -right-2.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold text-slate-950">
+                      {candidates.length}
+                    </span>
+                  )}
+                </div>
+                <span>{item.shortLabel}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+    </div>
+  );
+}

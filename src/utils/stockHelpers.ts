@@ -1,0 +1,80 @@
+import type { MarketType, WatchlistItem } from '../types';
+
+export function getTradingViewSymbol(market: MarketType, code: string): string {
+  const cleanCode = code.trim();
+  return market === 'OTC' ? `TPEX:${cleanCode}` : `TWSE:${cleanCode}`;
+}
+
+export interface PriceAlertBadge {
+  type: 'stopLoss' | 'takeProfit' | 'entry';
+  label: string;
+  isTriggered: boolean;
+}
+
+const NEAR_THRESHOLD_RATIO = 0.015; // 1.5% 內視為接近目標價
+
+export function evaluatePriceAlerts(item: WatchlistItem): PriceAlertBadge[] {
+  const price = item.currentPrice;
+  if (price === null || price <= 0) return [];
+
+  const badges: PriceAlertBadge[] = [];
+
+  if (item.stopLossPrice !== null && item.stopLossPrice > 0) {
+    if (price <= item.stopLossPrice) {
+      badges.push({ type: 'stopLoss', label: '觸及停損', isTriggered: true });
+    } else if ((price - item.stopLossPrice) / item.stopLossPrice <= NEAR_THRESHOLD_RATIO) {
+      badges.push({ type: 'stopLoss', label: '接近停損', isTriggered: false });
+    }
+  }
+
+  if (item.takeProfitPrice !== null && item.takeProfitPrice > 0) {
+    if (price >= item.takeProfitPrice) {
+      badges.push({ type: 'takeProfit', label: '觸及停利', isTriggered: true });
+    } else if ((item.takeProfitPrice - price) / item.takeProfitPrice <= NEAR_THRESHOLD_RATIO) {
+      badges.push({ type: 'takeProfit', label: '接近停利', isTriggered: false });
+    }
+  }
+
+  if (item.entryPrice !== null && item.entryPrice > 0) {
+    if (price <= item.entryPrice) {
+      badges.push({ type: 'entry', label: '觸及進場', isTriggered: true });
+    } else if ((price - item.entryPrice) / item.entryPrice <= NEAR_THRESHOLD_RATIO) {
+      badges.push({ type: 'entry', label: '接近進場', isTriggered: false });
+    }
+  }
+
+  return badges;
+}
+
+export function formatPrice(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return '—';
+  return value.toLocaleString('zh-TW', {
+    minimumFractionDigits: value < 100 ? 2 : 1,
+    maximumFractionDigits: 2,
+  });
+}
+
+export function formatLots(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return '—';
+  return Math.round(value).toLocaleString('zh-TW');
+}
+
+export function formatSignedLots(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return '—';
+  const rounded = Math.round(value);
+  const sign = rounded > 0 ? '+' : '';
+  return `${sign}${rounded.toLocaleString('zh-TW')}`;
+}
+
+export function formatSignedPct(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return '—';
+  const sign = value > 0 ? '+' : '';
+  return `${sign}${value.toFixed(2)}%`;
+}
+
+export function calcDistancePct(current: number | null, target: number | null): string | null {
+  if (current === null || target === null || current <= 0 || target <= 0) return null;
+  const pct = ((target - current) / current) * 100;
+  const sign = pct > 0 ? '+' : '';
+  return `${sign}${pct.toFixed(1)}%`;
+}

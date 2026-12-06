@@ -1,0 +1,370 @@
+import { useState } from 'react';
+import {
+  BellOff,
+  BellRing,
+  CandlestickChart,
+  Edit3,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Search,
+  StickyNote,
+  Trash2,
+} from 'lucide-react';
+import type { SelectedChartStock, UpsertStockPayload, WatchlistItem } from '../types';
+import { calcDistancePct, evaluatePriceAlerts, formatPrice } from '../utils/stockHelpers';
+import { DisciplineChecklist } from './DisciplineChecklist';
+import { StockModal } from './StockModal';
+import { TradingViewChart } from './TradingViewChart';
+
+interface WatchlistTabProps {
+  watchlist: WatchlistItem[];
+  selectedStock: SelectedChartStock | null;
+  onSelectStock: (stock: SelectedChartStock) => void;
+  refreshing: boolean;
+  onRefreshQuotes: () => Promise<void>;
+  onUpsertStock: (payload: UpsertStockPayload) => Promise<void>;
+  onDeleteStock: (code: string) => Promise<void>;
+  onResetAlert: (code: string) => Promise<void>;
+}
+
+export function WatchlistTab({
+  watchlist,
+  selectedStock,
+  onSelectStock,
+  refreshing,
+  onRefreshQuotes,
+  onUpsertStock,
+  onDeleteStock,
+  onResetAlert,
+}: WatchlistTabProps) {
+  const [searchTerm, setSearchTerm] = useState('');
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingStock, setEditingStock] = useState<WatchlistItem | null>(null);
+  const [busyCode, setBusyCode] = useState<string | null>(null);
+
+  const filteredList = watchlist.filter((item) => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      item.code.toLowerCase().includes(q) ||
+      item.name.toLowerCase().includes(q) ||
+      item.note.toLowerCase().includes(q)
+    );
+  });
+
+  const handleOpenAdd = () => {
+    setEditingStock(null);
+    setModalOpen(true);
+  };
+
+  const handleOpenEdit = (item: WatchlistItem) => {
+    setEditingStock(item);
+    setModalOpen(true);
+  };
+
+  const handleDelete = async (item: WatchlistItem) => {
+    const label = item.name ? `${item.name} (${item.code})` : item.code;
+    if (!window.confirm(`確定要從追蹤清單移除「${label}」嗎？`)) return;
+    setBusyCode(`del:${item.code}`);
+    try {
+      await onDeleteStock(item.code);
+    } finally {
+      setBusyCode(null);
+    }
+  };
+
+  const handleReset = async (code: string) => {
+    setBusyCode(`reset:${code}`);
+    try {
+      await onResetAlert(code);
+    } finally {
+      setBusyCode(null);
+    }
+  };
+
+  const handleSelectCard = (item: WatchlistItem) => {
+    onSelectStock({
+      market: item.market,
+      code: item.code,
+      name: item.name,
+    });
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* 互動式技術分析 K 線圖 */}
+      <TradingViewChart stock={selectedStock} />
+
+      {/* 下單前防衝動 3 題檢查表 */}
+      <DisciplineChecklist />
+
+      {/* 自選股操作列 */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-bold text-slate-100">我的追蹤清單</h2>
+            <span className="rounded-full border border-slate-700 bg-slate-800/80 px-2.5 py-0.5 text-xs font-semibold text-slate-300">
+              {watchlist.length} 檔
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onRefreshQuotes}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 active:scale-[0.98] disabled:opacity-60 sm:text-sm"
+            >
+              <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin text-sky-400' : ''}`} />
+              <span>{refreshing ? '更新中...' : '刷新即時報價'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenAdd}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 py-2 text-xs font-semibold text-slate-950 shadow-sm shadow-sky-500/20 transition hover:bg-sky-400 active:scale-[0.98] sm:text-sm"
+            >
+              <Plus className="h-4 w-4" />
+              <span>新增追蹤股票</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 搜尋列 */}
+        {watchlist.length > 0 && (
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="搜尋代號、名稱或備註..."
+              className="w-full rounded-xl border border-slate-800 bg-[#0d1321] py-2.5 pl-10 pr-4 text-sm text-slate-100 placeholder-slate-500 focus:border-sky-500/70 focus:outline-none"
+            />
+          </div>
+        )}
+
+        {/* 卡片清單 */}
+        {filteredList.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-slate-800 bg-[#0d1321]/60 px-6 py-12 text-center">
+            <p className="text-sm font-medium text-slate-300">
+              {watchlist.length === 0
+                ? '目前尚無追蹤股票，點擊上方「新增追蹤股票」或從潛力股名單加入。'
+                : '找不到符合搜尋條件的追蹤股票。'}
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {filteredList.map((item) => {
+              const isSelected = selectedStock?.code === item.code;
+              const alerts = evaluatePriceAlerts(item);
+              const entryDist = calcDistancePct(item.currentPrice, item.entryPrice);
+              const tpDist = calcDistancePct(item.currentPrice, item.takeProfitPrice);
+              const slDist = calcDistancePct(item.currentPrice, item.stopLossPrice);
+
+              return (
+                <article
+                  key={item.code}
+                  onClick={() => handleSelectCard(item)}
+                  className={`group cursor-pointer rounded-2xl border p-4 transition ${
+                    isSelected
+                      ? 'border-sky-500/80 bg-[#111b30] ring-1 ring-sky-500/30 shadow-lg shadow-sky-950/30'
+                      : 'border-slate-800/90 bg-[#0d1321] hover:border-slate-700 hover:bg-[#10182a]'
+                  }`}
+                >
+                  {/* 頂部：股票標題 + 現價 */}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h3 className="truncate text-base font-bold text-slate-100">
+                          {item.name || item.code}
+                        </h3>
+                        <span className="font-mono text-sm font-semibold text-slate-400">
+                          {item.code}
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold tracking-wider ${
+                            item.market === 'OTC'
+                              ? 'border border-violet-500/30 bg-violet-500/15 text-violet-300'
+                              : 'border border-sky-500/30 bg-sky-500/15 text-sky-300'
+                          }`}
+                        >
+                          {item.market}
+                        </span>
+                      </div>
+
+                      {/* 到價狀態徽章 */}
+                      {alerts.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap gap-1.5">
+                          {alerts.map((badge) => {
+                            const style =
+                              badge.type === 'stopLoss'
+                                ? badge.isTriggered
+                                  ? 'bg-rose-500 text-white shadow-sm shadow-rose-500/40'
+                                  : 'border border-rose-500/50 bg-rose-500/20 text-rose-300'
+                                : badge.type === 'takeProfit'
+                                  ? badge.isTriggered
+                                    ? 'bg-emerald-500 text-slate-950 shadow-sm shadow-emerald-500/40'
+                                    : 'border border-emerald-500/50 bg-emerald-500/20 text-emerald-300'
+                                  : badge.isTriggered
+                                    ? 'bg-sky-500 text-slate-950 shadow-sm shadow-sky-500/40'
+                                    : 'border border-sky-500/50 bg-sky-500/20 text-sky-300';
+
+                            return (
+                              <span
+                                key={`${badge.type}-${badge.label}`}
+                                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-bold ${style}`}
+                              >
+                                {badge.label}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="shrink-0 text-right">
+                      <div className="text-[11px] font-medium text-slate-400">現價</div>
+                      <div className="font-mono text-xl font-bold tracking-tight text-white tabular-nums">
+                        {formatPrice(item.currentPrice)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 價位三欄 */}
+                  <div className="mt-3.5 grid grid-cols-3 gap-2">
+                    <div className="rounded-xl border border-sky-500/20 bg-sky-500/5 px-2.5 py-2">
+                      <div className="text-[11px] font-medium text-sky-300/90">進場價</div>
+                      <div className="mt-0.5 font-mono text-sm font-bold text-slate-100 tabular-nums">
+                        {formatPrice(item.entryPrice)}
+                      </div>
+                      {entryDist && (
+                        <div className="font-mono text-[10px] text-slate-400">{entryDist}</div>
+                      )}
+                    </div>
+
+                    <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-2.5 py-2">
+                      <div className="text-[11px] font-medium text-emerald-300/90">停利價</div>
+                      <div className="mt-0.5 font-mono text-sm font-bold text-slate-100 tabular-nums">
+                        {formatPrice(item.takeProfitPrice)}
+                      </div>
+                      {tpDist && (
+                        <div className="font-mono text-[10px] text-slate-400">{tpDist}</div>
+                      )}
+                    </div>
+
+                    <div className="rounded-xl border border-rose-500/20 bg-rose-500/5 px-2.5 py-2">
+                      <div className="text-[11px] font-medium text-rose-300/90">停損價</div>
+                      <div className="mt-0.5 font-mono text-sm font-bold text-slate-100 tabular-nums">
+                        {formatPrice(item.stopLossPrice)}
+                      </div>
+                      {slDist && (
+                        <div className="font-mono text-[10px] text-slate-400">{slDist}</div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 備註 */}
+                  {item.note && (
+                    <div className="mt-3 flex items-start gap-1.5 rounded-lg bg-slate-900/70 px-2.5 py-2 text-xs text-slate-300">
+                      <StickyNote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      <span className="leading-relaxed break-words">{item.note}</span>
+                    </div>
+                  )}
+
+                  {/* 已通知狀態列 */}
+                  {item.notifiedStatus && (
+                    <div
+                      className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="flex items-center gap-1.5 text-xs text-amber-200 min-w-0">
+                        <BellRing className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                        <span className="truncate font-medium">
+                          已通知：{item.notifiedStatus}
+                        </span>
+                        {item.lastNotifiedAt && (
+                          <span className="hidden text-[11px] text-amber-300/70 sm:inline">
+                            ({item.lastNotifiedAt})
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleReset(item.code)}
+                        disabled={busyCode === `reset:${item.code}`}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/30 disabled:opacity-50"
+                      >
+                        {busyCode === `reset:${item.code}` ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <BellOff className="h-3.5 w-3.5" />
+                        )}
+                        <span>重置提醒</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {/* 底部操作列 */}
+                  <div
+                    className="mt-3 flex items-center justify-between gap-2 border-t border-slate-800/80 pt-3"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleSelectCard(item);
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                        isSelected
+                          ? 'bg-sky-500/20 text-sky-300'
+                          : 'text-slate-400 hover:bg-slate-800 hover:text-slate-100'
+                      }`}
+                    >
+                      <CandlestickChart className="h-3.5 w-3.5" />
+                      <span>{isSelected ? '看圖中' : '切換 K 線'}</span>
+                    </button>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEdit(item)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-800/60 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                        <span>編輯價位</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(item)}
+                        disabled={busyCode === `del:${item.code}`}
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-50"
+                      >
+                        {busyCode === `del:${item.code}` ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" />
+                        )}
+                        <span>刪除</span>
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      <StockModal
+        isOpen={modalOpen}
+        editingStock={editingStock}
+        onClose={() => setModalOpen(false)}
+        onSubmit={onUpsertStock}
+      />
+    </div>
+  );
+}

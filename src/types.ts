@@ -1,0 +1,62 @@
+export type MarketType = 'TSE' | 'OTC';
+
+export interface WatchlistItem {
+  market: MarketType;
+  code: string;
+  name: string;
+  currentPrice: number | null;
+  entryPrice: number | null;
+  takeProfitPrice: number | null;
+  stopLossPrice: number | null;
+  notifiedStatus: string;
+  lastNotifiedAt: string;
+  note: string;
+}
+
+export interface UpsertStockPayload {
+  market: MarketType;
+  code: string;
+  name: string;
+  entryPrice: number | '';
+  takeProfitPrice: number | '';
+  stopLossPrice: number | '';
+  note: string;
+}
+
+export interface SettingsData {
+  recipientEmail: string;
+  enableAlert: boolean;
+  minVolumeLots: number;
+  volRatioMin: number;
+  maxPosIn20d: number;
+  minChangePct: number;
+  maxChangePct: number;
+}
+
+export interface CandidateItem {
+  date: string;
+  market: MarketType;
+  code: string;
+  name: string;
+  close: number | null;
+  changePct: number | null;
+  volLots: number | null;
+  volRatio: number | null;
+  posPct: number | null;
+  instNetLots: number | null;
+  stopRef: number | null;
+}
+
+export interface AllDataResponse {
+  watchlist: WatchlistItem[];
+  settings: SettingsData;
+  candidates: CandidateItem[];
+}
+
+export interface SelectedChartStock {
+  market: MarketType;
+  code: string;
+  name: string;
+}
+
+export type TabKey = 'watchlist' | 'candidates' | 'settings';
