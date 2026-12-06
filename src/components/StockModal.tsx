@@ -1,7 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Loader2, X } from 'lucide-react';
 import type { MarketType, UpsertStockPayload, WatchlistItem } from '../types';
-import { normalizeStockCode } from '../utils/stockHelpers';
+import { normalizeStockCode, roundTwStockPrice } from '../utils/stockHelpers';
 
 interface StockModalProps {
   isOpen: boolean;
@@ -9,6 +9,9 @@ interface StockModalProps {
   onClose: () => void;
   onSubmit: (payload: UpsertStockPayload) => Promise<void>;
 }
+
+const DEFAULT_TP_MULTIPLIER = 1.12; // +12% 波段滿足點
+const DEFAULT_SL_MULTIPLIER = 0.95; // -5% 嚴格停損線
 
 export function StockModal({ isOpen, editingStock, onClose, onSubmit }: StockModalProps) {
   const [market, setMarket] = useState<MarketType>('TSE');
@@ -21,12 +24,16 @@ export function StockModal({ isOpen, editingStock, onClose, onSubmit }: StockMod
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // 追蹤停利／停損是否仍可隨進場價輸入自動更新（使用者手動修改後即不覆蓋）
+  const autoSyncTpRef = useRef(true);
+  const autoSyncSlRef = useRef(true);
+
   useEffect(() => {
     if (!isOpen) return;
     setError(null);
     if (editingStock) {
       setMarket(editingStock.market);
-      setCode(editingStock.code);
+      setCode(normalizeStockCode(editingStock.code));
       setName(editingStock.name);
       setEntryPrice(editingStock.entryPrice !== null ? String(editingStock.entryPrice) : '');
       setTakeProfitPrice(
@@ -36,6 +43,8 @@ export function StockModal({ isOpen, editingStock, onClose, onSubmit }: StockMod
         editingStock.stopLossPrice !== null ? String(editingStock.stopLossPrice) : ''
       );
       setNote(editingStock.note);
+      autoSyncTpRef.current = editingStock.takeProfitPrice === null;
+      autoSyncSlRef.current = editingStock.stopLossPrice === null;
     } else {
       setMarket('TSE');
       setCode('');
@@ -44,10 +53,67 @@ export function StockModal({ isOpen, editingStock, onClose, onSubmit }: StockMod
       setTakeProfitPrice('');
       setStopLossPrice('');
       setNote('');
+      autoSyncTpRef.current = true;
+      autoSyncSlRef.current = true;
     }
   }, [isOpen, editingStock]);
 
   if (!isOpen) return null;
+
+  const applyAutoCalc = (rawEntry: string, forceOverwrite: boolean) => {
+    const num = Number(rawEntry);
+    if (!Number.isFinite(num) || num <= 0) return;
+
+    const tp = roundTwStockPrice(num * DEFAULT_TP_MULTIPLIER);
+    const sl = roundTwStockPrice(num * DEFAULT_SL_MULTIPLIER);
+
+    if (forceOverwrite || autoSyncTpRef.current || takeProfitPrice.trim() === '') {
+      setTakeProfitPrice(String(tp));
+      autoSyncTpRef.current = true;
+    }
+    if (forceOverwrite || autoSyncSlRef.current || stopLossPrice.trim() === '') {
+      setStopLossPrice(String(sl));
+      autoSyncSlRef.current = true;
+    }
+  };
+
+  const handleEntryPriceChange = (value: string) => {
+    setEntryPrice(value);
+    const trimmed = value.trim();
+    if (trimmed === '') {
+      if (autoSyncTpRef.current) setTakeProfitPrice('');
+      if (autoSyncSlRef.current) setStopLossPrice('');
+      return;
+    }
+    applyAutoCalc(trimmed, false);
+  };
+
+  const handleQuickCalcClick = () => {
+    const num = Number(entryPrice);
+    if (!Number.isFinite(num) || num <= 0) {
+      setError('請先輸入有效的「進場目標價」，再點擊自動計算停利/停損。');
+      return;
+    }
+    setError(null);
+    applyAutoCalc(entryPrice, true);
+  };
+
+  // 即時計算目前表單填寫的風報比文字
+  const entryNum = Number(entryPrice);
+  const tpNum = Number(takeProfitPrice);
+  const slNum = Number(stopLossPrice);
+  const hasCustomCalc =
+    Number.isFinite(entryNum) &&
+    entryNum > 0 &&
+    Number.isFinite(tpNum) &&
+    tpNum > 0 &&
+    Number.isFinite(slNum) &&
+    slNum > 0;
+
+  const rewardPct = hasCustomCalc ? ((tpNum - entryNum) / entryNum) * 100 : 12;
+  const riskPct = hasCustomCalc ? ((slNum - entryNum) / entryNum) * 100 : -5;
+  const rewardLabel = `${rewardPct >= 0 ? '+' : ''}${Number(rewardPct.toFixed(1))}%`;
+  const riskLabel = `${riskPct >= 0 ? '+' : ''}${Number(riskPct.toFixed(1))}%`;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -88,7 +154,9 @@ export function StockModal({ isOpen, editingStock, onClose, onSubmit }: StockMod
       >
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
           <h3 className="text-base font-semibold text-slate-100">
-            {editingStock ? `編輯價位・${editingStock.name || editingStock.code}` : '新增追蹤股票'}
+            {editingStock
+              ? `編輯價位・${editingStock.name || normalizeStockCode(editingStock.code)}`
+              : '新增追蹤股票'}
           </h3>
           <button
             type="button"
@@ -143,7 +211,7 @@ export function StockModal({ isOpen, editingStock, onClose, onSubmit }: StockMod
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
                 disabled={Boolean(editingStock)}
-                placeholder="如 2344"
+                placeholder="如 0050、2344"
                 required
                 className="w-full rounded-xl border border-slate-700 bg-slate-900/80 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
               />
@@ -164,61 +232,89 @@ export function StockModal({ isOpen, editingStock, onClose, onSubmit }: StockMod
             </div>
           </div>
 
-          {/* 三價位 */}
-          <div className="grid grid-cols-3 gap-2.5">
-            <div>
-              <label htmlFor="entry-price" className="mb-1.5 block text-xs font-medium text-sky-300">
-                進場目標價
-              </label>
-              <input
-                id="entry-price"
-                type="number"
-                step="0.01"
-                inputMode="decimal"
-                value={entryPrice}
-                onChange={(e) => setEntryPrice(e.target.value)}
-                placeholder="20.5"
-                className="w-full rounded-xl border border-slate-700 bg-slate-900/80 px-3 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
-              />
+          {/* 價位區塊與自動試算按鈕 */}
+          <div className="space-y-2.5 rounded-xl border border-slate-800/90 bg-slate-900/40 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-300">
+                目標價位規劃（波段風報比 1:2.5）
+              </span>
+              <button
+                type="button"
+                onClick={handleQuickCalcClick}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200 transition hover:bg-amber-500/25 active:scale-[0.98]"
+              >
+                <span>✨ 依進場價自動計算停利/停損</span>
+              </button>
             </div>
 
-            <div>
-              <label
-                htmlFor="take-profit-price"
-                className="mb-1.5 block text-xs font-medium text-emerald-300"
-              >
-                停利目標價
-              </label>
-              <input
-                id="take-profit-price"
-                type="number"
-                step="0.01"
-                inputMode="decimal"
-                value={takeProfitPrice}
-                onChange={(e) => setTakeProfitPrice(e.target.value)}
-                placeholder="25.0"
-                className="w-full rounded-xl border border-slate-700 bg-slate-900/80 px-3 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
-              />
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <div>
+                <label htmlFor="entry-price" className="mb-1 block text-xs font-medium text-sky-300">
+                  進場目標價
+                </label>
+                <input
+                  id="entry-price"
+                  type="number"
+                  step="0.01"
+                  inputMode="decimal"
+                  value={entryPrice}
+                  onChange={(e) => handleEntryPriceChange(e.target.value)}
+                  placeholder="輸入進場價可自動試算"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-900/80 px-3 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="take-profit-price"
+                  className="mb-1 block text-xs font-medium text-emerald-300"
+                >
+                  停利目標價
+                </label>
+                <input
+                  id="take-profit-price"
+                  type="number"
+                  step="0.01"
+                  inputMode="decimal"
+                  value={takeProfitPrice}
+                  onChange={(e) => {
+                    autoSyncTpRef.current = e.target.value.trim() === '';
+                    setTakeProfitPrice(e.target.value);
+                  }}
+                  placeholder="輸入進場價可自動試算"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-900/80 px-3 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="stop-loss-price"
+                  className="mb-1 block text-xs font-medium text-rose-300"
+                >
+                  停損防守價
+                </label>
+                <input
+                  id="stop-loss-price"
+                  type="number"
+                  step="0.01"
+                  inputMode="decimal"
+                  value={stopLossPrice}
+                  onChange={(e) => {
+                    autoSyncSlRef.current = e.target.value.trim() === '';
+                    setStopLossPrice(e.target.value);
+                  }}
+                  placeholder="輸入進場價可自動試算"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-900/80 px-3 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-rose-500 focus:outline-none"
+                />
+              </div>
             </div>
 
-            <div>
-              <label
-                htmlFor="stop-loss-price"
-                className="mb-1.5 block text-xs font-medium text-rose-300"
-              >
-                停損防守價
-              </label>
-              <input
-                id="stop-loss-price"
-                type="number"
-                step="0.01"
-                inputMode="decimal"
-                value={stopLossPrice}
-                onChange={(e) => setStopLossPrice(e.target.value)}
-                placeholder="18.8"
-                className="w-full rounded-xl border border-slate-700 bg-slate-900/80 px-3 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-rose-500 focus:outline-none"
-              />
-            </div>
+            <p className="text-[11px] leading-relaxed text-slate-400">
+              目前風報比預估：獲利空間{' '}
+              <span className="font-mono font-semibold text-emerald-300">{rewardLabel}</span> / 最大風險{' '}
+              <span className="font-mono font-semibold text-rose-300">{riskLabel}</span>
+              （可直接手動微調數字）
+            </p>
           </div>
 
           {/* 備註 */}

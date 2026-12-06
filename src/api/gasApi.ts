@@ -128,9 +128,10 @@ async function postGas(payload: Record<string, unknown>): Promise<Record<string,
 
 export async function fetchAllData(): Promise<AllDataResponse> {
   const separator = API_URL.includes('?') ? '&' : '?';
-  const res = await fetch(`${API_URL}${separator}action=all`, {
+  const res = await fetch(`${API_URL}${separator}action=all&_t=${Date.now()}`, {
     method: 'GET',
     redirect: 'follow',
+    cache: 'no-store',
   });
   const raw = await parseGasResponse<Record<string, unknown>>(res);
 
@@ -154,9 +155,10 @@ export async function fetchAllData(): Promise<AllDataResponse> {
 
 export async function refreshWatchlistQuotes(): Promise<WatchlistItem[]> {
   const separator = API_URL.includes('?') ? '&' : '?';
-  const res = await fetch(`${API_URL}${separator}action=watchlist&refresh=1`, {
+  const res = await fetch(`${API_URL}${separator}action=watchlist&refresh=1&_t=${Date.now()}`, {
     method: 'GET',
     redirect: 'follow',
+    cache: 'no-store',
   });
   const raw = await parseGasResponse<unknown>(res);
 

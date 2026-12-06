@@ -9,6 +9,22 @@ export function normalizeStockCode(raw: unknown): string {
   return cleaned;
 }
 
+/**
+ * 依台股跳動單位（Tick Size）四捨五入至最多小數點後兩位
+ */
+export function roundTwStockPrice(price: number): number {
+  if (!Number.isFinite(price) || price <= 0) return 0;
+  let tick = 0.01;
+  if (price >= 1000) tick = 5;
+  else if (price >= 500) tick = 1;
+  else if (price >= 100) tick = 0.5;
+  else if (price >= 50) tick = 0.1;
+  else if (price >= 10) tick = 0.05;
+
+  const rounded = Math.round(price / tick) * tick;
+  return Number(rounded.toFixed(2));
+}
+
 export function getTradingViewSymbol(market: MarketType, code: string): string {
   const cleanCode = normalizeStockCode(code);
   return market === 'OTC' ? `TPEX:${cleanCode}` : `TWSE:${cleanCode}`;

@@ -123,13 +123,27 @@ export default function App() {
   const handleUpsertStock = async (payload: UpsertStockPayload) => {
     try {
       await upsertStock(payload);
-      await loadAll(false);
+      // 強制重新向後端拉取 GET ?action=all 確保卡片價位與現價立即同步
+      const fresh = await fetchAllData();
+      setWatchlist(fresh.watchlist);
+      setCandidates(fresh.candidates);
+      setSettings(fresh.settings);
+      setLastUpdated(
+        new Date().toLocaleTimeString('zh-TW', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+      );
+
+      const normalizedCode = normalizeStockCode(payload.code);
+      const matched = fresh.watchlist.find((item) => item.code === normalizedCode);
       setSelectedStock({
-        market: payload.market,
-        code: normalizeStockCode(payload.code),
-        name: payload.name.trim(),
+        market: matched?.market ?? payload.market,
+        code: normalizedCode,
+        name: matched?.name || payload.name.trim(),
       });
-      showToast('success', `已儲存 ${payload.name || payload.code} 至追蹤清單`);
+      showToast('success', `已儲存 ${matched?.name || payload.name || normalizedCode} 並同步最新價位`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '儲存股票失敗';
       showToast('error', msg);
