@@ -15,6 +15,7 @@ import {
   formatSignedLots,
   formatSignedPct,
 } from '../utils/stockHelpers';
+import { StockModal, type StockModalPrefill } from './StockModal';
 
 interface CandidatesTabProps {
   candidates: CandidateItem[];
@@ -31,6 +32,20 @@ export function CandidatesTab({
 }: CandidatesTabProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [addingCode, setAddingCode] = useState<string | null>(null);
+  const [advisorPrefill, setAdvisorPrefill] = useState<StockModalPrefill | null>(null);
+
+  const handleOpenAdvisor = (item: CandidateItem) => {
+    setAdvisorPrefill({
+      market: item.market,
+      code: item.code,
+      name: item.name,
+      currentPrice: item.close,
+      stopLossPrice: item.stopRef,
+      note: `盤後低基期轉強篩選 (${item.date || '近期'})・20日位階 ${
+        item.posPct !== null ? `${item.posPct.toFixed(1)}%` : '—'
+      }`,
+    });
+  };
 
   const filtered = candidates.filter((item) => {
     const q = searchTerm.trim().toLowerCase();
@@ -212,7 +227,7 @@ export function CandidatesTab({
                 </div>
 
                 {/* 操作按鈕 */}
-                <div className="mt-3.5 grid grid-cols-2 gap-2 border-t border-slate-800/80 pt-3">
+                <div className="mt-3.5 grid grid-cols-3 gap-2 border-t border-slate-800/80 pt-3">
                   <button
                     type="button"
                     onClick={() =>
@@ -222,30 +237,38 @@ export function CandidatesTab({
                         name: item.name,
                       })
                     }
-                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/70 py-2.5 text-xs font-semibold text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 active:scale-[0.98]"
+                    className="inline-flex items-center justify-center gap-1 rounded-xl border border-slate-700 bg-slate-800/70 py-2.5 text-xs font-semibold text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 active:scale-[0.98]"
                   >
-                    <CandlestickChart className="h-4 w-4 text-sky-400" />
-                    <span>查看 K 線圖</span>
+                    <CandlestickChart className="h-3.5 w-3.5 text-sky-400" />
+                    <span>K 線圖</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleOpenAdvisor(item)}
+                    className="inline-flex items-center justify-center gap-1 rounded-xl border border-sky-500/40 bg-sky-500/15 py-2.5 text-xs font-semibold text-sky-200 transition hover:bg-sky-500/25 active:scale-[0.98]"
+                  >
+                    <span>🎯 建議入場</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => handleQuickAdd(item)}
                     disabled={isAdding}
-                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold transition active:scale-[0.98] disabled:opacity-60 ${
+                    className={`inline-flex items-center justify-center gap-1 rounded-xl py-2.5 text-xs font-semibold transition active:scale-[0.98] disabled:opacity-60 ${
                       isTracked
                         ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
                         : 'bg-sky-500 text-slate-950 hover:bg-sky-400'
                     }`}
                   >
                     {isAdding ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     ) : isTracked ? (
-                      <Check className="h-4 w-4" />
+                      <Check className="h-3.5 w-3.5" />
                     ) : (
-                      <PlusCircle className="h-4 w-4" />
+                      <PlusCircle className="h-3.5 w-3.5" />
                     )}
-                    <span>{isTracked ? '已在追蹤（更新）' : '一鍵加入追蹤'}</span>
+                    <span>{isTracked ? '更新追蹤' : '一鍵追蹤'}</span>
                   </button>
                 </div>
               </article>
@@ -253,6 +276,15 @@ export function CandidatesTab({
           })}
         </div>
       )}
+
+      <StockModal
+        isOpen={Boolean(advisorPrefill)}
+        editingStock={null}
+        prefillStock={advisorPrefill}
+        autoQueryAdvisor
+        onClose={() => setAdvisorPrefill(null)}
+        onSubmit={onQuickAdd}
+      />
     </div>
   );
 }

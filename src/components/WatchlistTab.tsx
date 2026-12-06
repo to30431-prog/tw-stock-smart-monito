@@ -14,7 +14,7 @@ import {
 import type { SelectedChartStock, UpsertStockPayload, WatchlistItem } from '../types';
 import { calcDistancePct, evaluatePriceAlerts, formatPrice } from '../utils/stockHelpers';
 import { DisciplineChecklist } from './DisciplineChecklist';
-import { StockModal } from './StockModal';
+import { StockModal, type StockModalPrefill } from './StockModal';
 import { TradingViewChart } from './TradingViewChart';
 
 interface WatchlistTabProps {
@@ -41,6 +41,8 @@ export function WatchlistTab({
   const [searchTerm, setSearchTerm] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingStock, setEditingStock] = useState<WatchlistItem | null>(null);
+  const [prefillStock, setPrefillStock] = useState<StockModalPrefill | null>(null);
+  const [autoQueryAdvisor, setAutoQueryAdvisor] = useState(false);
   const [busyCode, setBusyCode] = useState<string | null>(null);
 
   const filteredList = watchlist.filter((item) => {
@@ -55,11 +57,47 @@ export function WatchlistTab({
 
   const handleOpenAdd = () => {
     setEditingStock(null);
+    setPrefillStock(null);
+    setAutoQueryAdvisor(false);
+    setModalOpen(true);
+  };
+
+  const handleOpenQuickAdvisor = () => {
+    const matched = selectedStock
+      ? watchlist.find((item) => item.code === selectedStock.code) ?? null
+      : null;
+
+    if (matched) {
+      setEditingStock(matched);
+      setPrefillStock(null);
+      setAutoQueryAdvisor(true);
+    } else if (searchTerm.trim() && /^\d{2,6}$/.test(searchTerm.trim())) {
+      setEditingStock(null);
+      setPrefillStock({
+        market: 'TSE',
+        code: searchTerm.trim(),
+      });
+      setAutoQueryAdvisor(true);
+    } else if (selectedStock) {
+      setEditingStock(null);
+      setPrefillStock({
+        market: selectedStock.market,
+        code: selectedStock.code,
+        name: selectedStock.name,
+      });
+      setAutoQueryAdvisor(true);
+    } else {
+      setEditingStock(null);
+      setPrefillStock(null);
+      setAutoQueryAdvisor(false);
+    }
     setModalOpen(true);
   };
 
   const handleOpenEdit = (item: WatchlistItem) => {
     setEditingStock(item);
+    setPrefillStock(null);
+    setAutoQueryAdvisor(false);
     setModalOpen(true);
   };
 
@@ -143,19 +181,27 @@ export function WatchlistTab({
           </div>
         </div>
 
-        {/* 搜尋列 */}
-        {watchlist.length > 0 && (
-          <div className="relative">
+        {/* 搜尋列 + 快速試算建議入場價 */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[200px]">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
             <input
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="搜尋代號、名稱或備註..."
+              placeholder="搜尋代號、名稱或輸入代號查建議入場價..."
               className="w-full rounded-xl border border-slate-800 bg-[#0d1321] py-2.5 pl-10 pr-4 text-sm text-slate-100 placeholder-slate-500 focus:border-sky-500/70 focus:outline-none"
             />
           </div>
-        )}
+
+          <button
+            type="button"
+            onClick={handleOpenQuickAdvisor}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 px-3.5 py-2.5 text-xs font-semibold text-sky-200 transition hover:bg-sky-500/25 active:scale-[0.98]"
+          >
+            <span>🎯 建議入場價</span>
+          </button>
+        </div>
 
         {/* 卡片清單 */}
         {filteredList.length === 0 ? (
@@ -374,6 +420,8 @@ export function WatchlistTab({
       <StockModal
         isOpen={modalOpen}
         editingStock={editingStock}
+        prefillStock={prefillStock}
+        autoQueryAdvisor={autoQueryAdvisor}
         onClose={() => setModalOpen(false)}
         onSubmit={onUpsertStock}
       />
