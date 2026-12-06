@@ -69,6 +69,11 @@ function normalizeWatchlistItem(raw: Record<string, unknown>): WatchlistItem {
     inst3dNetLots,
     instSummary: String(raw.instSummary ?? '').trim(),
     volumePriceTag: String(raw.volumePriceTag ?? '').trim(),
+    fundamentalLight: String(raw.fundamentalLight ?? '').trim(),
+    fundamentalNote: String(raw.fundamentalNote ?? '').trim(),
+    revenueYoY: toNullableNumber(raw.revenueYoY ?? raw.revYoY ?? raw.yoy),
+    pe: toNullableNumber(raw.pe ?? raw.per ?? raw.peRatio),
+    dividendYield: toNullableNumber(raw.dividendYield ?? raw.yieldPct ?? raw.yield),
     notifiedStatus: String(raw.notifiedStatus ?? '').trim(),
     lastNotifiedAt: String(raw.lastNotifiedAt ?? '').trim(),
     note: String(raw.note ?? '').trim(),
@@ -253,4 +258,16 @@ export async function updateSettings(settings: SettingsData): Promise<void> {
     action: 'updateSettings',
     settings,
   });
+}
+
+export async function refreshFundamentals(): Promise<boolean> {
+  try {
+    await postGas({
+      action: 'refreshFundamentals',
+    });
+    return true;
+  } catch {
+    // 若後端尚未實作 refreshFundamentals，由呼叫端回退重新拉取 GET ?action=all
+    return false;
+  }
 }

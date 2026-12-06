@@ -12,6 +12,11 @@ export interface WatchlistItem {
   inst3dNetLots: number | null;
   instSummary: string;
   volumePriceTag: string;
+  fundamentalLight: string;
+  fundamentalNote: string;
+  revenueYoY: number | null;
+  pe: number | null;
+  dividendYield: number | null;
   notifiedStatus: string;
   lastNotifiedAt: string;
   note: string;

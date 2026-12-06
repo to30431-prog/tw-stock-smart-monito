@@ -197,3 +197,204 @@ export function evaluatePassiveEntrySignal(
     volumePrice,
   };
 }
+
+export type FundamentalLightLevel = 'green' | 'yellow' | 'red' | 'etf';
+
+export interface FundamentalEvaluation {
+  level: FundamentalLightLevel;
+  badgeText: string;
+  reason: string;
+}
+
+export type SafetySummaryLevel = 'green' | 'yellow' | 'red';
+
+export interface SafetySummaryEvaluation {
+  level: SafetySummaryLevel;
+  badgeText: string;
+  greenCount: number;
+  totalCount: number;
+}
+
+export function evaluateFundamentalLight(item: WatchlistItem): FundamentalEvaluation {
+  const isEtf = /^00\d+/.test(item.code);
+  const rawLight = item.fundamentalLight.trim();
+
+  // 1. 優先讀取後端回傳的 fundamentalLight
+  if (rawLight) {
+    if (rawLight.includes('⚪') || /ETF/i.test(rawLight)) {
+      return {
+        level: 'etf',
+        badgeText: rawLight.includes('⚪') ? rawLight : `⚪ ${rawLight}`,
+        reason:
+          item.fundamentalNote ||
+          'ETF 標的以成分股與大盤指數結構為主，不適用單一個股財報評分。',
+      };
+    }
+    if (rawLight.includes('🔴') || /弱|衰退|虧損|警訊/.test(rawLight)) {
+      return {
+        level: 'red',
+        badgeText: rawLight.includes('🔴') ? rawLight : `🔴 ${rawLight}`,
+        reason:
+          item.fundamentalNote ||
+          '基本面出現營收明顯衰退或虧損警訊，操作上需嚴控部位與停損。',
+      };
+    }
+    if (rawLight.includes('🟢') || /佳|成長|優|強/.test(rawLight)) {
+      return {
+        level: 'green',
+        badgeText: rawLight.includes('🟢') ? rawLight : `🟢 ${rawLight}`,
+        reason:
+          item.fundamentalNote ||
+          '基本面營收動能與估值表現穩健，具中長線保護力。',
+      };
+    }
+    return {
+      level: 'yellow',
+      badgeText: rawLight.includes('🟡') ? rawLight : `🟡 ${rawLight}`,
+      reason:
+        item.fundamentalNote ||
+        '基本面處於中性觀察區或尚未更新最新財報數據。',
+    };
+  }
+
+  // 2. 00 開頭自動辨識為 ETF
+  if (isEtf) {
+    return {
+      level: 'etf',
+      badgeText: '⚪ ETF',
+      reason: 'ETF 標的以指數趨勢與殖利率為主，不適用個股營收／本益比評分。',
+    };
+  }
+
+  // 3. 後端未給燈號時，依 revenueYoY / pe 自動推導
+  const yoy = item.revenueYoY;
+  const pe = item.pe;
+
+  if (yoy !== null || pe !== null) {
+    if ((yoy !== null && yoy <= -15) || (pe !== null && pe <= 0)) {
+      return {
+        level: 'red',
+        badgeText: '🔴 基本面弱',
+        reason:
+          pe !== null && pe <= 0
+            ? '本益比為負值或虧損狀態，基本面風險偏高。'
+            : `最新月營收年增率 ${yoy?.toFixed(1)}% 衰退明顯，留意基本面轉弱。`,
+      };
+    }
+
+    if (yoy !== null && yoy >= 10 && (pe === null || (pe > 0 && pe <= 30))) {
+      return {
+        level: 'green',
+        badgeText: '🟢 營收成長',
+        reason: `營收 YoY +${yoy.toFixed(1)}% 成長動能佳${
+          pe !== null ? `，本益比 ${pe.toFixed(1)} 倍仍在合理區間` : ''
+        }。`,
+      };
+    }
+
+    if (
+      (yoy !== null && yoy >= 0 && pe !== null && pe > 0 && pe <= 20) ||
+      (yoy === null && pe !== null && pe > 0 && pe <= 18)
+    ) {
+      return {
+        level: 'green',
+        badgeText: '🟢 基本面佳',
+        reason: `估值合理（PE ${pe?.toFixed(1)}）且營收維持正成長，具備安全邊際。`,
+      };
+    }
+
+    return {
+      level: 'yellow',
+      badgeText: '🟡 基本面中',
+      reason: '營收動能或本益比估值居中，建議搭配技術面支撐分批觀察。',
+    };
+  }
+
+  // 4. 尚無資料安全預設
+  return {
+    level: 'yellow',
+    badgeText: '🟡 待更新',
+    reason: '後端尚未同步此股基本面數據，可點擊上方「📊 更新基本面」重新拉取。',
+  };
+}
+
+export function evaluateSafetySummary(
+  techSignal: PassiveEntryEvaluation,
+  fundamental: FundamentalEvaluation
+): SafetySummaryEvaluation {
+  const techIsGreen = techSignal.level === 'ready';
+  const techIsRed = techSignal.level === 'invalid';
+
+  if (fundamental.level === 'etf') {
+    if (techIsRed) {
+      return {
+        level: 'red',
+        badgeText: '🔴 0/1 綠燈（留意風險）',
+        greenCount: 0,
+        totalCount: 1,
+      };
+    }
+    if (techIsGreen) {
+      return {
+        level: 'green',
+        badgeText: '🟢 1/1 綠燈（順風穩健）',
+        greenCount: 1,
+        totalCount: 1,
+      };
+    }
+    return {
+      level: 'yellow',
+      badgeText: '🟡 0/1 綠燈（條件待齊）',
+      greenCount: 0,
+      totalCount: 1,
+    };
+  }
+
+  const fundIsGreen = fundamental.level === 'green';
+  const fundIsRed = fundamental.level === 'red';
+  const greenCount = (techIsGreen ? 1 : 0) + (fundIsGreen ? 1 : 0);
+
+  if (techIsRed || fundIsRed) {
+    return {
+      level: 'red',
+      badgeText: `🔴 ${greenCount}/2 綠燈（留意風險）`,
+      greenCount,
+      totalCount: 2,
+    };
+  }
+
+  if (greenCount === 2) {
+    return {
+      level: 'green',
+      badgeText: '🟢 2/2 綠燈（順風穩健）',
+      greenCount: 2,
+      totalCount: 2,
+    };
+  }
+
+  if (greenCount === 1) {
+    return {
+      level: 'yellow',
+      badgeText: '🟡 1/2 綠燈（條件待齊）',
+      greenCount: 1,
+      totalCount: 2,
+    };
+  }
+
+  // 雙黃燈（價到觀望 + 基本面中/待更新）視為留意風險，埋伏等待則為條件待齊
+  if (techSignal.level === 'watch') {
+    return {
+      level: 'red',
+      badgeText: '🔴 0/2 綠燈（留意風險）',
+      greenCount: 0,
+      totalCount: 2,
+    };
+  }
+
+  return {
+    level: 'yellow',
+    badgeText: '🟡 0/2 綠燈（條件待齊）',
+    greenCount: 0,
+    totalCount: 2,
+  };
+}

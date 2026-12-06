@@ -13,6 +13,7 @@ import {
   DEFAULT_SETTINGS,
   deleteStock,
   fetchAllData,
+  refreshFundamentals,
   refreshWatchlistQuotes,
   resetAlert,
   updateSettings,
@@ -51,6 +52,7 @@ export default function App() {
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshingFundamentals, setRefreshingFundamentals] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<string>('');
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -117,6 +119,32 @@ export default function App() {
       showToast('error', err instanceof Error ? err.message : '刷新報價失敗');
     } finally {
       setRefreshing(false);
+    }
+  };
+
+  const handleRefreshFundamentals = async () => {
+    setRefreshingFundamentals(true);
+    try {
+      const triggered = await refreshFundamentals();
+      const fresh = await fetchAllData();
+      setWatchlist(fresh.watchlist);
+      setCandidates(fresh.candidates);
+      setSettings(fresh.settings);
+      setLastUpdated(
+        new Date().toLocaleTimeString('zh-TW', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+      );
+      showToast(
+        'success',
+        triggered ? '已更新基本面與籌碼資料' : '已重新同步最新試算表資料'
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '更新基本面失敗');
+    } finally {
+      setRefreshingFundamentals(false);
     }
   };
 
@@ -334,7 +362,9 @@ export default function App() {
                 selectedStock={selectedStock}
                 onSelectStock={setSelectedStock}
                 refreshing={refreshing}
+                refreshingFundamentals={refreshingFundamentals}
                 onRefreshQuotes={handleRefreshQuotes}
+                onRefreshFundamentals={handleRefreshFundamentals}
                 onUpsertStock={handleUpsertStock}
                 onDeleteStock={handleDeleteStock}
                 onResetAlert={handleResetAlert}

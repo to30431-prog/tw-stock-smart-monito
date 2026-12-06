@@ -21,7 +21,14 @@ import type {
   UpsertStockPayload,
   WatchlistItem,
 } from '../types';
-import { evaluatePassiveEntrySignal, type PassiveSignalLevel } from '../utils/entrySignal';
+import {
+  evaluateFundamentalLight,
+  evaluatePassiveEntrySignal,
+  evaluateSafetySummary,
+  type FundamentalLightLevel,
+  type PassiveSignalLevel,
+  type SafetySummaryLevel,
+} from '../utils/entrySignal';
 import {
   calcDistancePct,
   evaluatePriceAlerts,
@@ -41,7 +48,9 @@ interface WatchlistTabProps {
   selectedStock: SelectedChartStock | null;
   onSelectStock: (stock: SelectedChartStock) => void;
   refreshing: boolean;
+  refreshingFundamentals?: boolean;
   onRefreshQuotes: () => Promise<void>;
+  onRefreshFundamentals?: () => Promise<void>;
   onUpsertStock: (payload: UpsertStockPayload) => Promise<void>;
   onDeleteStock: (code: string) => Promise<void>;
   onResetAlert: (code: string) => Promise<void>;
@@ -54,11 +63,17 @@ const SIGNAL_STYLES: Record<PassiveSignalLevel, string> = {
   waiting: 'border-sky-500/40 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20',
 };
 
-const SIGNAL_REASON_STYLES: Record<PassiveSignalLevel, string> = {
-  ready: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200',
-  watch: 'border-amber-500/30 bg-amber-500/10 text-amber-200',
-  invalid: 'border-rose-500/30 bg-rose-500/10 text-rose-200',
-  waiting: 'border-sky-500/25 bg-sky-500/10 text-sky-200',
+const FUNDAMENTAL_STYLES: Record<FundamentalLightLevel, string> = {
+  green: 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25',
+  yellow: 'border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20',
+  red: 'border-rose-500/45 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25',
+  etf: 'border-slate-600/60 bg-slate-800/70 text-slate-200 hover:bg-slate-800',
+};
+
+const SAFETY_SUMMARY_STYLES: Record<SafetySummaryLevel, string> = {
+  green: 'border-emerald-500/50 bg-emerald-500/20 text-emerald-200',
+  yellow: 'border-amber-500/45 bg-amber-500/15 text-amber-200',
+  red: 'border-rose-500/50 bg-rose-500/20 text-rose-200',
 };
 
 export function WatchlistTab({
@@ -67,7 +82,9 @@ export function WatchlistTab({
   selectedStock,
   onSelectStock,
   refreshing,
+  refreshingFundamentals = false,
   onRefreshQuotes,
+  onRefreshFundamentals,
   onUpsertStock,
   onDeleteStock,
   onResetAlert,
@@ -78,7 +95,7 @@ export function WatchlistTab({
   const [prefillStock, setPrefillStock] = useState<StockModalPrefill | null>(null);
   const [autoQueryAdvisor, setAutoQueryAdvisor] = useState(false);
   const [busyCode, setBusyCode] = useState<string | null>(null);
-  const [expandedReasonCode, setExpandedReasonCode] = useState<string | null>(null);
+  const [expandedDetailKey, setExpandedDetailKey] = useState<string | null>(null);
   const [klineMap, setKlineMap] = useState<Record<string, CandlePoint[]>>(() =>
     Object.fromEntries(cardKlineCache.entries())
   );
@@ -238,7 +255,21 @@ export function WatchlistTab({
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {onRefreshFundamentals && (
+              <button
+                type="button"
+                onClick={onRefreshFundamentals}
+                disabled={refreshingFundamentals}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 active:scale-[0.98] disabled:opacity-60 sm:text-sm"
+              >
+                {refreshingFundamentals && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
+                )}
+                <span>{refreshingFundamentals ? '更新中...' : '📊 更新基本面'}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onRefreshQuotes}
@@ -307,7 +338,21 @@ export function WatchlistTab({
                   ? { ...item, inst3dNetLots: effectiveInstLots }
                   : item;
               const signal = evaluatePassiveEntrySignal(enrichedItem, klineMap[item.code]);
-              const isReasonOpen = expandedReasonCode === item.code;
+              const fundamental = evaluateFundamentalLight(enrichedItem);
+              const safetySummary = evaluateSafetySummary(signal, fundamental);
+
+              const techDetailKey = `tech:${item.code}`;
+              const fundDetailKey = `fund:${item.code}`;
+              const isTechDetailOpen = expandedDetailKey === techDetailKey;
+              const isFundDetailOpen = expandedDetailKey === fundDetailKey;
+
+              const yoyText =
+                item.revenueYoY !== null
+                  ? `${item.revenueYoY > 0 ? '+' : ''}${item.revenueYoY.toFixed(1)}%`
+                  : '—';
+              const peText = item.pe !== null ? item.pe.toFixed(1) : '—';
+              const yieldText =
+                item.dividendYield !== null ? `${item.dividendYield.toFixed(1)}%` : null;
 
               return (
                 <article
@@ -319,7 +364,7 @@ export function WatchlistTab({
                       : 'border-slate-800/90 bg-[#0d1321] hover:border-slate-700 hover:bg-[#10182a]'
                   }`}
                 >
-                  {/* 頂部：股票標題 + 被動進場燈號 + 現價 */}
+                  {/* 頂部：股票標題 + 安全綠燈數總結徽章 + 現價 */}
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -338,58 +383,42 @@ export function WatchlistTab({
                         >
                           {item.market}
                         </span>
-
-                        {/* 被動進場燈號徽章（點擊展開判斷理由） */}
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setExpandedReasonCode((prev) =>
-                              prev === item.code ? null : item.code
-                            );
-                          }}
-                          title="點擊查看燈號判斷理由"
-                          className={`inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 text-[11px] font-bold transition ${
-                            SIGNAL_STYLES[signal.level]
-                          }`}
-                        >
-                          <span>{signal.badgeText}</span>
-                          {isReasonOpen ? (
-                            <ChevronUp className="h-3 w-3 opacity-80" />
-                          ) : (
-                            <ChevronDown className="h-3 w-3 opacity-80" />
-                          )}
-                        </button>
                       </div>
 
-                      {/* 到價狀態徽章 */}
-                      {alerts.length > 0 && (
-                        <div className="mt-1.5 flex flex-wrap gap-1.5">
-                          {alerts.map((badge) => {
-                            const style =
-                              badge.type === 'stopLoss'
-                                ? badge.isTriggered
-                                  ? 'bg-rose-500 text-white shadow-sm shadow-rose-500/40'
-                                  : 'border border-rose-500/50 bg-rose-500/20 text-rose-300'
-                                : badge.type === 'takeProfit'
-                                  ? badge.isTriggered
-                                    ? 'bg-emerald-500 text-slate-950 shadow-sm shadow-emerald-500/40'
-                                    : 'border border-emerald-500/50 bg-emerald-500/20 text-emerald-300'
-                                  : badge.isTriggered
-                                    ? 'bg-sky-500 text-slate-950 shadow-sm shadow-sky-500/40'
-                                    : 'border border-sky-500/50 bg-sky-500/20 text-sky-300';
+                      {/* 安全綠燈數總結徽章 + 到價徽章 */}
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-bold ${
+                            SAFETY_SUMMARY_STYLES[safetySummary.level]
+                          }`}
+                        >
+                          {safetySummary.badgeText}
+                        </span>
 
-                            return (
-                              <span
-                                key={`${badge.type}-${badge.label}`}
-                                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-bold ${style}`}
-                              >
-                                {badge.label}
-                              </span>
-                            );
-                          })}
-                        </div>
-                      )}
+                        {alerts.map((badge) => {
+                          const style =
+                            badge.type === 'stopLoss'
+                              ? badge.isTriggered
+                                ? 'bg-rose-500 text-white shadow-sm shadow-rose-500/40'
+                                : 'border border-rose-500/50 bg-rose-500/20 text-rose-300'
+                              : badge.type === 'takeProfit'
+                                ? badge.isTriggered
+                                  ? 'bg-emerald-500 text-slate-950 shadow-sm shadow-emerald-500/40'
+                                  : 'border border-emerald-500/50 bg-emerald-500/20 text-emerald-300'
+                                : badge.isTriggered
+                                  ? 'bg-sky-500 text-slate-950 shadow-sm shadow-sky-500/40'
+                                  : 'border border-sky-500/50 bg-sky-500/20 text-sky-300';
+
+                          return (
+                            <span
+                              key={`${badge.type}-${badge.label}`}
+                              className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-bold ${style}`}
+                            >
+                              {badge.label}
+                            </span>
+                          );
+                        })}
+                      </div>
                     </div>
 
                     <div className="shrink-0 text-right">
@@ -400,27 +429,111 @@ export function WatchlistTab({
                     </div>
                   </div>
 
-                  {/* 點擊燈號展開的 1 句簡短判斷理由 */}
-                  {isReasonOpen && (
-                    <div
-                      onClick={(e) => e.stopPropagation()}
-                      className={`mt-2.5 rounded-xl border px-3 py-2 text-xs leading-relaxed ${
-                        SIGNAL_REASON_STYLES[signal.level]
+                  {/* 雙燈號並列區：技術／籌碼燈號 + 基本面專屬燈號 */}
+                  <div
+                    className="mt-3 grid grid-cols-2 gap-2"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedDetailKey((prev) =>
+                          prev === techDetailKey ? null : techDetailKey
+                        )
+                      }
+                      className={`flex items-center justify-between gap-1 rounded-xl border px-2.5 py-1.5 text-left transition ${
+                        SIGNAL_STYLES[signal.level]
                       }`}
                     >
-                      {signal.reason}
+                      <div className="min-w-0">
+                        <div className="text-[10px] opacity-75">技術／籌碼</div>
+                        <div className="truncate text-xs font-bold">{signal.badgeText}</div>
+                      </div>
+                      {isTechDetailOpen ? (
+                        <ChevronUp className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedDetailKey((prev) =>
+                          prev === fundDetailKey ? null : fundDetailKey
+                        )
+                      }
+                      className={`flex items-center justify-between gap-1 rounded-xl border px-2.5 py-1.5 text-left transition ${
+                        FUNDAMENTAL_STYLES[fundamental.level]
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[10px] opacity-75">基本面</div>
+                        <div className="truncate text-xs font-bold">{fundamental.badgeText}</div>
+                      </div>
+                      {isFundDetailOpen ? (
+                        <ChevronUp className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                      )}
+                    </button>
+                  </div>
+
+                  {/* 點擊燈號展開的簡短判斷理由 */}
+                  {(isTechDetailOpen || isFundDetailOpen) && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="mt-2 rounded-xl border border-slate-700/80 bg-slate-900/85 px-3 py-2 text-xs leading-relaxed text-slate-200"
+                    >
+                      <span className="mr-1.5 font-semibold text-slate-400">
+                        {isTechDetailOpen ? '技術／籌碼判斷：' : '基本面判斷：'}
+                      </span>
+                      {isTechDetailOpen ? signal.reason : fundamental.reason}
                     </div>
                   )}
 
-                  {/* 籌碼與量價精簡顯示列 */}
-                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-800/80 bg-slate-900/50 px-2.5 py-1.5 text-[11px]">
-                    {/* 三大法人摘要 */}
+                  {/* 精簡基本面與籌碼資訊列 */}
+                  <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-xl border border-slate-800/80 bg-slate-900/50 px-2.5 py-2 text-[11px]">
+                    {/* 營收 YoY */}
+                    <span className="font-mono tabular-nums">
+                      <span className="text-slate-400">營收YoY </span>
+                      <span
+                        className={
+                          item.revenueYoY !== null
+                            ? item.revenueYoY > 0
+                              ? 'font-semibold text-rose-400'
+                              : item.revenueYoY < 0
+                                ? 'font-semibold text-emerald-400'
+                                : 'text-slate-300'
+                            : 'text-slate-500'
+                        }
+                      >
+                        {yoyText}
+                      </span>
+                    </span>
+
+                    {/* 本益比 / 殖利率 */}
+                    <span className="font-mono text-slate-300 tabular-nums">
+                      <span className="text-slate-400">PE </span>
+                      <span className={item.pe !== null ? 'font-semibold text-slate-200' : 'text-slate-500'}>
+                        {peText}
+                      </span>
+                      {yieldText && (
+                        <>
+                          <span className="mx-1 text-slate-600">/</span>
+                          <span className="text-slate-400">殖利率 </span>
+                          <span className="font-semibold text-amber-300">{yieldText}</span>
+                        </>
+                      )}
+                    </span>
+
+                    {/* 三大法人摘要（有值才顯示，無值安全略過） */}
                     {item.instSummary ? (
                       <span className="font-medium text-slate-200">{item.instSummary}</span>
                     ) : effectiveInstLots !== null ? (
                       <span className="font-mono font-semibold tabular-nums">
                         <span className="text-slate-400">
-                          {item.inst3dNetLots !== null ? '法人3日: ' : '法人: '}
+                          {item.inst3dNetLots !== null ? '法人3日 ' : '法人 '}
                         </span>
                         <span
                           className={
@@ -434,9 +547,7 @@ export function WatchlistTab({
                           {formatSignedLots(effectiveInstLots)}張
                         </span>
                       </span>
-                    ) : (
-                      <span className="text-slate-400">籌碼：待盤後同步</span>
-                    )}
+                    ) : null}
 
                     {/* 量價狀態標籤 */}
                     {signal.volumePrice && (
