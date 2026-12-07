@@ -82,6 +82,7 @@ export function TradingViewChart({ stock, targetPrices }: TradingViewChartProps)
 
   const [range, setRange] = useState<ChartRange>('6mo');
   const [candles, setCandles] = useState<CandlePoint[]>([]);
+  const [loadedStockKey, setLoadedStockKey] = useState<string>('');
   const [yahooSymbol, setYahooSymbol] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -94,6 +95,7 @@ export function TradingViewChart({ stock, targetPrices }: TradingViewChartProps)
 
   const displayCode = stock ? normalizeStockCode(stock.code) : 'TAIEX';
   const market = stock?.market ?? 'TSE';
+  const currentStockKey = `${displayCode}:${market}`;
   const tvSymbol = stock ? getTradingViewSymbol(market, displayCode) : 'TWSE:TAIEX';
 
   // 計算均線與查表 Map
@@ -124,21 +126,28 @@ export function TradingViewChart({ stock, targetPrices }: TradingViewChartProps)
     return lookupByTime.get(candles[candles.length - 1].time) ?? null;
   }, [candles, lookupByTime]);
 
-  // 抓取 K 線歷史資料
+  // 抓取 K 線歷史資料（切換股票或時間區間時先清空舊資料，避免新舊價位互相拉扯 Y 軸）
   useEffect(() => {
     const controller = new AbortController();
+    const requestKey = `${displayCode}:${market}`;
     setLoading(true);
     setError(null);
+    setCandles([]);
+    setLoadedStockKey('');
+    setHoverInfo(null);
 
     fetchKlineData(displayCode, market, range, controller.signal)
       .then((res) => {
+        if (controller.signal.aborted) return;
         setCandles(res.candles);
+        setLoadedStockKey(requestKey);
         setYahooSymbol(res.yahooSymbol);
         setHoverInfo(null);
       })
       .catch((err: unknown) => {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         setCandles([]);
+        setLoadedStockKey('');
         setError(err instanceof Error ? err.message : '抓取 K 線資料失敗');
       })
       .finally(() => {
@@ -171,13 +180,28 @@ export function TradingViewChart({ stock, targetPrices }: TradingViewChartProps)
         horzLine: { color: 'rgba(148, 163, 184, 0.4)', labelBackgroundColor: '#1e293b' },
       },
       rightPriceScale: {
+        autoScale: true,
         borderColor: 'rgba(51, 65, 85, 0.6)',
-        scaleMargins: { top: 0.08, bottom: 0.24 },
+        scaleMargins: { top: 0.1, bottom: 0.24 },
       },
       timeScale: {
         borderColor: 'rgba(51, 65, 85, 0.6)',
         timeVisible: false,
         rightOffset: 6,
+      },
+      handleScale: {
+        axisPressedMouseMove: {
+          time: true,
+          price: false,
+        },
+        mouseWheel: true,
+        pinch: true,
+      },
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: false,
       },
       width: container.clientWidth,
       height: container.clientHeight,
@@ -278,7 +302,11 @@ export function TradingViewChart({ stock, targetPrices }: TradingViewChartProps)
     };
   }, [lookupByTime]);
 
-  // 更新 K 線、成交量與均線資料
+  const entryPrice = targetPrices?.entryPrice ?? null;
+  const takeProfitPrice = targetPrices?.takeProfitPrice ?? null;
+  const stopLossPrice = targetPrices?.stopLossPrice ?? null;
+
+  // 嚴格依序：先清除舊參考線 -> 寫入新 K 線／均線／量能 -> 繪製新參考線 -> 強制自動縮放 Y 軸與 X 軸
   useEffect(() => {
     const candleSeries = candleSeriesRef.current;
     const volumeSeries = volumeSeriesRef.current;
@@ -291,6 +319,13 @@ export function TradingViewChart({ stock, targetPrices }: TradingViewChartProps)
       return;
     }
 
+    // 1. 先徹底移除舊股票的進場／停利／停損參考線
+    for (const line of priceLinesRef.current) {
+      candleSeries.removePriceLine(line);
+    }
+    priceLinesRef.current = [];
+
+    // 2. 更新 K 線、成交量與均線資料
     candleSeries.setData(
       candles.map((c) => ({
         time: c.time as Time,
@@ -313,10 +348,67 @@ export function TradingViewChart({ stock, targetPrices }: TradingViewChartProps)
     ma20Series.setData(ma20Data);
     ma60Series.setData(ma60Data);
 
-    if (candles.length > 0) {
-      chart.timeScale().fitContent();
+    // 3. 僅在 K 線資料屬於目前股票時，重新加上新股票的價位參考線
+    if (candles.length > 0 && loadedStockKey === currentStockKey) {
+      const linesToAdd: Array<{ price: number; color: string; title: string }> = [];
+
+      if (entryPrice !== null && entryPrice > 0) {
+        linesToAdd.push({
+          price: entryPrice,
+          color: '#38bdf8',
+          title: `進場 ${formatPrice(entryPrice)}`,
+        });
+      }
+      if (takeProfitPrice !== null && takeProfitPrice > 0) {
+        linesToAdd.push({
+          price: takeProfitPrice,
+          color: '#10b981',
+          title: `停利 ${formatPrice(takeProfitPrice)}`,
+        });
+      }
+      if (stopLossPrice !== null && stopLossPrice > 0) {
+        linesToAdd.push({
+          price: stopLossPrice,
+          color: '#f43f5e',
+          title: `停損 ${formatPrice(stopLossPrice)}`,
+        });
+      }
+
+      priceLinesRef.current = linesToAdd.map((cfg) =>
+        candleSeries.createPriceLine({
+          price: cfg.price,
+          color: cfg.color,
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: cfg.title,
+        })
+      );
     }
-  }, [candles, ma5Data, ma20Data, ma60Data]);
+
+    // 4. 強制重設右側價格軸與時間軸自動縮放
+    const resetAxes = () => {
+      chart.priceScale('right').applyOptions({ autoScale: true });
+      chart.priceScale('volume').applyOptions({ autoScale: true });
+      if (candles.length > 0) {
+        chart.timeScale().fitContent();
+      }
+    };
+
+    resetAxes();
+    const rafId = window.requestAnimationFrame(resetAxes);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [
+    candles,
+    ma5Data,
+    ma20Data,
+    ma60Data,
+    entryPrice,
+    takeProfitPrice,
+    stopLossPrice,
+    loadedStockKey,
+    currentStockKey,
+  ]);
 
   // 切換均線顯示/隱藏
   useEffect(() => {
@@ -330,54 +422,6 @@ export function TradingViewChart({ stock, targetPrices }: TradingViewChartProps)
   useEffect(() => {
     ma60SeriesRef.current?.applyOptions({ visible: showMA60 });
   }, [showMA60]);
-
-  // 繪製進場／停利／停損水平標記線
-  useEffect(() => {
-    const candleSeries = candleSeriesRef.current;
-    if (!candleSeries) return;
-
-    for (const line of priceLinesRef.current) {
-      candleSeries.removePriceLine(line);
-    }
-    priceLinesRef.current = [];
-
-    if (!targetPrices || candles.length === 0) return;
-
-    const linesToAdd: Array<{ price: number; color: string; title: string }> = [];
-
-    if (targetPrices.entryPrice !== null && targetPrices.entryPrice > 0) {
-      linesToAdd.push({
-        price: targetPrices.entryPrice,
-        color: '#38bdf8',
-        title: `進場 ${formatPrice(targetPrices.entryPrice)}`,
-      });
-    }
-    if (targetPrices.takeProfitPrice !== null && targetPrices.takeProfitPrice > 0) {
-      linesToAdd.push({
-        price: targetPrices.takeProfitPrice,
-        color: '#10b981',
-        title: `停利 ${formatPrice(targetPrices.takeProfitPrice)}`,
-      });
-    }
-    if (targetPrices.stopLossPrice !== null && targetPrices.stopLossPrice > 0) {
-      linesToAdd.push({
-        price: targetPrices.stopLossPrice,
-        color: '#f43f5e',
-        title: `停損 ${formatPrice(targetPrices.stopLossPrice)}`,
-      });
-    }
-
-    priceLinesRef.current = linesToAdd.map((cfg) =>
-      candleSeries.createPriceLine({
-        price: cfg.price,
-        color: cfg.color,
-        lineWidth: 1,
-        lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true,
-        title: cfg.title,
-      })
-    );
-  }, [targetPrices, candles]);
 
   const activeInfo = hoverInfo ?? latestSummary;
 
