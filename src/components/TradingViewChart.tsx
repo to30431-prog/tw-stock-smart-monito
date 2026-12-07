@@ -15,7 +15,12 @@ import {
 import { AlertCircle, CandlestickChart, ExternalLink, Loader2, RefreshCw } from 'lucide-react';
 import { fetchKlineData, type CandlePoint, type ChartRange } from '../api/klineApi';
 import type { SelectedChartStock, WatchlistItem } from '../types';
-import { formatPrice, getTradingViewSymbol, normalizeStockCode } from '../utils/stockHelpers';
+import {
+  formatPrice,
+  formatSignedPct,
+  getTradingViewSymbol,
+  normalizeStockCode,
+} from '../utils/stockHelpers';
 
 export interface ChartTargetPrices {
   entryPrice: number | null;
@@ -23,9 +28,16 @@ export interface ChartTargetPrices {
   stopLossPrice: number | null;
 }
 
+export interface ChartLiveQuote {
+  price: number | null;
+  change: number | null;
+  changePct: number | null;
+}
+
 interface TradingViewChartProps {
   stock: SelectedChartStock | null;
   targetPrices?: ChartTargetPrices | null;
+  liveQuote?: ChartLiveQuote | null;
   watchlist?: WatchlistItem[];
   onSelectStock?: (stock: SelectedChartStock) => void;
 }
@@ -75,6 +87,7 @@ function formatVolumeShort(vol: number): string {
 export function TradingViewChart({
   stock,
   targetPrices,
+  liveQuote,
   watchlist = [],
   onSelectStock,
 }: TradingViewChartProps) {
@@ -355,30 +368,18 @@ export function TradingViewChart({
     ma20Series.setData(ma20Data);
     ma60Series.setData(ma60Data);
 
-    // 3. 僅在 K 線資料屬於目前股票時，重新加上新股票的價位參考線
+    // 3. 僅在 K 線資料屬於目前股票時，重新加上新股票的價位參考線（畫布內不顯示文字色塊，只保留右側 Y 軸價格標籤）
     if (candles.length > 0 && loadedStockKey === currentStockKey) {
-      const linesToAdd: Array<{ price: number; color: string; title: string }> = [];
+      const linesToAdd: Array<{ price: number; color: string }> = [];
 
       if (entryPrice !== null && entryPrice > 0) {
-        linesToAdd.push({
-          price: entryPrice,
-          color: '#38bdf8',
-          title: `進場 ${formatPrice(entryPrice)}`,
-        });
+        linesToAdd.push({ price: entryPrice, color: '#38bdf8' });
       }
       if (takeProfitPrice !== null && takeProfitPrice > 0) {
-        linesToAdd.push({
-          price: takeProfitPrice,
-          color: '#10b981',
-          title: `停利 ${formatPrice(takeProfitPrice)}`,
-        });
+        linesToAdd.push({ price: takeProfitPrice, color: '#10b981' });
       }
       if (stopLossPrice !== null && stopLossPrice > 0) {
-        linesToAdd.push({
-          price: stopLossPrice,
-          color: '#f43f5e',
-          title: `停損 ${formatPrice(stopLossPrice)}`,
-        });
+        linesToAdd.push({ price: stopLossPrice, color: '#f43f5e' });
       }
 
       priceLinesRef.current = linesToAdd.map((cfg) =>
@@ -388,15 +389,16 @@ export function TradingViewChart({
           lineWidth: 1,
           lineStyle: LineStyle.Dashed,
           axisLabelVisible: true,
-          title: cfg.title,
+          title: '',
         })
       );
     }
 
-    // 4. 強制重設右側價格軸與時間軸自動縮放
+    // 4. 強制重設右側價格軸與時間軸自動縮放（並保留右側 6 根 K 棒留白）
     const resetAxes = () => {
       chart.priceScale('right').applyOptions({ autoScale: true });
       chart.priceScale('volume').applyOptions({ autoScale: true });
+      chart.timeScale().applyOptions({ rightOffset: 6 });
       if (candles.length > 0) {
         chart.timeScale().fitContent();
       }
@@ -464,35 +466,80 @@ export function TradingViewChart({
         </div>
       )}
 
-      {/* 標題列 */}
+      {/* 標題列（含該股即時價格與漲跌） */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 px-3.5 py-2.5">
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-sky-400">
-            <CandlestickChart className="h-4 w-4" />
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-sky-400">
+              <CandlestickChart className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h2 className="truncate text-sm font-semibold text-slate-100">
+                  {stock
+                    ? `${stock.name || displayCode} (${displayCode})`
+                    : '台股加權指數 (TAIEX)'}
+                </h2>
+                {stock && (
+                  <span
+                    className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wider ${
+                      market === 'OTC'
+                        ? 'border border-violet-500/30 bg-violet-500/20 text-violet-300'
+                        : 'border border-sky-500/30 bg-sky-500/20 text-sky-300'
+                    }`}
+                  >
+                    {market}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400">
+                日 K 線・MA 均線與成交量{yahooSymbol ? ` (${yahooSymbol})` : ''}
+              </p>
+            </div>
           </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <h2 className="truncate text-sm font-semibold text-slate-100">
-                {stock
-                  ? `${stock.name || displayCode} (${displayCode})`
-                  : '台股加權指數 (TAIEX)'}
-              </h2>
-              {stock && (
+
+          {/* 即時盤中價格與漲跌（隨 15 秒更新同步跳動） */}
+          {liveQuote && liveQuote.price !== null && (
+            <div className="flex items-baseline gap-1.5 rounded-xl border border-slate-800/90 bg-slate-900/75 px-2.5 py-1">
+              <span
+                className={`font-mono text-lg font-bold leading-none tracking-tight tabular-nums sm:text-xl ${
+                  (liveQuote.changePct ?? liveQuote.change ?? 0) > 0
+                    ? 'text-rose-400'
+                    : (liveQuote.changePct ?? liveQuote.change ?? 0) < 0
+                      ? 'text-emerald-400'
+                      : 'text-white'
+                }`}
+              >
+                {formatPrice(liveQuote.price)}
+              </span>
+
+              {(liveQuote.change !== null || liveQuote.changePct !== null) && (
                 <span
-                  className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wider ${
-                    market === 'OTC'
-                      ? 'border border-violet-500/30 bg-violet-500/20 text-violet-300'
-                      : 'border border-sky-500/30 bg-sky-500/20 text-sky-300'
+                  className={`font-mono text-xs font-bold leading-none tabular-nums ${
+                    (liveQuote.changePct ?? liveQuote.change ?? 0) > 0
+                      ? 'text-rose-400'
+                      : (liveQuote.changePct ?? liveQuote.change ?? 0) < 0
+                        ? 'text-emerald-400'
+                        : 'text-slate-400'
                   }`}
                 >
-                  {market}
+                  {liveQuote.change !== null && (
+                    <span>
+                      {liveQuote.change > 0 ? `+${liveQuote.change.toFixed(2)}` : liveQuote.change.toFixed(2)}
+                    </span>
+                  )}
+                  {liveQuote.change !== null && liveQuote.changePct !== null && ' '}
+                  {liveQuote.changePct !== null && (
+                    <span>
+                      {liveQuote.change !== null
+                        ? `(${formatSignedPct(liveQuote.changePct)})`
+                        : formatSignedPct(liveQuote.changePct)}
+                    </span>
+                  )}
                 </span>
               )}
             </div>
-            <p className="text-[11px] text-slate-400">
-              日 K 線・MA 均線與成交量{yahooSymbol ? ` (${yahooSymbol})` : ''}
-            </p>
-          </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">

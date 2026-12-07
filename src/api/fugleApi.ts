@@ -71,6 +71,7 @@ export async function fetchAndMergeFugleQuotes(
       return {
         ...item,
         currentPrice: q.price,
+        change: q.change ?? item.change,
         changePct: q.changePct ?? item.changePct,
       };
     });

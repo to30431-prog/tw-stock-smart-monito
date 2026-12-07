@@ -5,6 +5,7 @@ export interface WatchlistItem {
   code: string;
   name: string;
   currentPrice: number | null;
+  change: number | null;
   changePct: number | null;
   entryPrice: number | null;
   takeProfitPrice: number | null;

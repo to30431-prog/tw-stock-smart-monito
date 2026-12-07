@@ -59,6 +59,7 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshingFundamentals, setRefreshingFundamentals] = useState(false);
   const [isMarketOpen, setIsMarketOpen] = useState<boolean>(() => isTaiwanMarketOpen());
+  const [isLiveMonitoring, setIsLiveMonitoring] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<string>('');
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -132,6 +133,7 @@ export default function App() {
         window.clearInterval(timerId);
         timerId = null;
       }
+      setIsLiveMonitoring(false);
     };
 
     const runSilentRefresh = async () => {
@@ -186,6 +188,7 @@ export default function App() {
       if (fetchImmediately) {
         void runSilentRefresh();
       }
+      setIsLiveMonitoring(true);
       timerId = window.setInterval(() => {
         void runSilentRefresh();
       }, POLL_INTERVAL_MS);
@@ -368,13 +371,33 @@ export default function App() {
               <h1 className="truncate text-sm font-bold tracking-tight text-white sm:text-base">
                 台股智能盯盤與低基期選股助手
               </h1>
-              <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                <span
-                  className={`inline-block h-1.5 w-1.5 rounded-full ${
-                    settings.enableAlert ? 'bg-emerald-400' : 'bg-slate-500'
-                  }`}
-                />
-                <span>{settings.enableAlert ? '盤中提醒啟用中' : '盤中提醒已暫停'}</span>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className={`inline-block h-1.5 w-1.5 rounded-full ${
+                      settings.enableAlert ? 'bg-emerald-500/80' : 'bg-slate-500'
+                    }`}
+                  />
+                  <span>{settings.enableAlert ? '盤中提醒啟用中' : '盤中提醒已暫停'}</span>
+                </span>
+
+                <span className="text-slate-700">|</span>
+
+                {isLiveMonitoring ? (
+                  <span className="inline-flex items-center gap-1.5 font-medium text-emerald-300">
+                    <span className="relative flex h-2 w-2">
+                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                      <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+                    </span>
+                    <span>即時監視中</span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 text-slate-400">
+                    <span className="inline-block h-2 w-2 rounded-full bg-slate-600" />
+                    <span>{isMarketOpen ? '提醒已啟用' : '盤後待機'}</span>
+                  </span>
+                )}
+
                 {lastUpdated && <span className="hidden sm:inline">・更新於 {lastUpdated}</span>}
               </div>
             </div>
@@ -479,6 +502,7 @@ export default function App() {
                 refreshing={refreshing}
                 refreshingFundamentals={refreshingFundamentals}
                 isMarketOpen={isMarketOpen}
+                isLiveMonitoring={isLiveMonitoring}
                 lastUpdated={lastUpdated}
                 onRefreshQuotes={handleRefreshQuotes}
                 onRefreshFundamentals={handleRefreshFundamentals}

@@ -62,6 +62,7 @@ function normalizeWatchlistItem(raw: Record<string, unknown>): WatchlistItem {
     code: normalizeStockCode(raw.code),
     name: String(raw.name ?? '').trim(),
     currentPrice: toNullableNumber(raw.currentPrice),
+    change: toNullableNumber(raw.change),
     changePct: toNullableNumber(raw.changePct ?? raw.changePercent),
     entryPrice: toNullableNumber(raw.entryPrice),
     takeProfitPrice: toNullableNumber(raw.takeProfitPrice),

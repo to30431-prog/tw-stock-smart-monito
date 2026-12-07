@@ -46,6 +46,7 @@ interface WatchlistTabProps {
   refreshing: boolean;
   refreshingFundamentals?: boolean;
   isMarketOpen?: boolean;
+  isLiveMonitoring?: boolean;
   lastUpdated?: string;
   onRefreshQuotes: () => Promise<void>;
   onRefreshFundamentals?: () => Promise<void>;
@@ -89,6 +90,7 @@ export function WatchlistTab({
   refreshing,
   refreshingFundamentals = false,
   isMarketOpen = false,
+  isLiveMonitoring = false,
   lastUpdated = '',
   onRefreshQuotes,
   onRefreshFundamentals,
@@ -248,13 +250,22 @@ export function WatchlistTab({
       }
     : null;
 
+  const liveQuote = selectedWatchlistItem
+    ? {
+        price: selectedWatchlistItem.currentPrice,
+        change: selectedWatchlistItem.change,
+        changePct: selectedWatchlistItem.changePct,
+      }
+    : null;
+
   return (
     <div className="space-y-3">
-      {/* 互動式技術分析 K 線圖（含頂部橫向股票快速切換膠囊列） */}
+      {/* 互動式技術分析 K 線圖（含頂部橫向股票快速切換膠囊列與即時報價） */}
       <div ref={chartSectionRef} className="scroll-mt-16">
         <TradingViewChart
           stock={selectedStock}
           targetPrices={targetPrices}
+          liveQuote={liveQuote}
           watchlist={watchlist}
           onSelectStock={onSelectStock}
         />
@@ -271,15 +282,18 @@ export function WatchlistTab({
             <span className="rounded-full border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[11px] font-semibold text-slate-300">
               {watchlist.length} 檔
             </span>
-            {isMarketOpen ? (
-              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300/90">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-                <span>即時更新中｜最後同步 {lastUpdated || '--:--:--'}</span>
+            {isLiveMonitoring ? (
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-300">
+                <span className="relative flex h-2 w-2">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+                </span>
+                <span>即時監視中｜最後同步 {lastUpdated || '--:--:--'}</span>
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400">
-                <span className="h-1.5 w-1.5 rounded-full bg-slate-500" />
-                <span>盤後休市</span>
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-400">
+                <span className="h-2 w-2 rounded-full bg-slate-600" />
+                <span>{isMarketOpen ? '前景暫停輪詢' : '盤後待機'}</span>
               </span>
             )}
           </div>
