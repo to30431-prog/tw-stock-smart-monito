@@ -14,7 +14,7 @@ import {
 } from 'lightweight-charts';
 import { AlertCircle, CandlestickChart, ExternalLink, Loader2, RefreshCw } from 'lucide-react';
 import { fetchKlineData, type CandlePoint, type ChartRange } from '../api/klineApi';
-import type { SelectedChartStock } from '../types';
+import type { SelectedChartStock, WatchlistItem } from '../types';
 import { formatPrice, getTradingViewSymbol, normalizeStockCode } from '../utils/stockHelpers';
 
 export interface ChartTargetPrices {
@@ -26,6 +26,8 @@ export interface ChartTargetPrices {
 interface TradingViewChartProps {
   stock: SelectedChartStock | null;
   targetPrices?: ChartTargetPrices | null;
+  watchlist?: WatchlistItem[];
+  onSelectStock?: (stock: SelectedChartStock) => void;
 }
 
 interface HoverSummary {
@@ -70,7 +72,12 @@ function formatVolumeShort(vol: number): string {
   return `${lots.toLocaleString('zh-TW')} 張`;
 }
 
-export function TradingViewChart({ stock, targetPrices }: TradingViewChartProps) {
+export function TradingViewChart({
+  stock,
+  targetPrices,
+  watchlist = [],
+  onSelectStock,
+}: TradingViewChartProps) {
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
@@ -427,15 +434,45 @@ export function TradingViewChart({ stock, targetPrices }: TradingViewChartProps)
 
   return (
     <section className="overflow-hidden rounded-2xl border border-slate-800/90 bg-[#0d1321] shadow-lg shadow-black/30">
+      {/* 橫向快速切換追蹤股票膠囊列 */}
+      {watchlist.length > 0 && onSelectStock && (
+        <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto whitespace-nowrap border-b border-slate-800/80 bg-[#0a101d] px-3 py-2">
+          {watchlist.map((item) => {
+            const active = stock?.code === item.code;
+            return (
+              <button
+                key={item.code}
+                type="button"
+                onClick={() =>
+                  onSelectStock({
+                    market: item.market,
+                    code: item.code,
+                    name: item.name,
+                  })
+                }
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold transition active:scale-[0.97] ${
+                  active
+                    ? 'border-sky-400 bg-sky-500 text-slate-950 shadow-sm shadow-sky-500/30'
+                    : 'border-slate-700/80 bg-slate-900/80 text-slate-300 hover:border-slate-600 hover:text-white'
+                }`}
+              >
+                <span className="font-mono">{item.code}</span>
+                {item.name && <span>{item.name}</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* 標題列 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 px-4 py-3">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-sky-400">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 px-3.5 py-2.5">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-sky-400">
             <CandlestickChart className="h-4 w-4" />
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h2 className="truncate text-sm font-semibold text-slate-100 sm:text-base">
+            <div className="flex items-center gap-1.5">
+              <h2 className="truncate text-sm font-semibold text-slate-100">
                 {stock
                   ? `${stock.name || displayCode} (${displayCode})`
                   : '台股加權指數 (TAIEX)'}
@@ -452,9 +489,8 @@ export function TradingViewChart({ stock, targetPrices }: TradingViewChartProps)
                 </span>
               )}
             </div>
-            <p className="text-xs text-slate-400">
-              日 K 線・紅漲綠跌・MA 均線與成交量
-              {yahooSymbol ? ` (${yahooSymbol})` : ''}
+            <p className="text-[11px] text-slate-400">
+              日 K 線・MA 均線與成交量{yahooSymbol ? ` (${yahooSymbol})` : ''}
             </p>
           </div>
         </div>
@@ -483,10 +519,11 @@ export function TradingViewChart({ stock, targetPrices }: TradingViewChartProps)
             href={`https://tw.tradingview.com/chart/?symbol=${encodeURIComponent(tvSymbol)}`}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-800/60 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-white"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-800/60 px-2 py-1.5 text-[11px] font-medium text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-white"
           >
-            <span>在 TradingView 官網開啟</span>
-            <ExternalLink className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">在 TradingView 官網開啟</span>
+            <span className="sm:hidden">TV</span>
+            <ExternalLink className="h-3 w-3" />
           </a>
         </div>
       </div>
@@ -587,7 +624,7 @@ export function TradingViewChart({ stock, targetPrices }: TradingViewChartProps)
         )}
 
       {/* 圖表畫布區域 */}
-      <div className="relative h-[340px] w-full sm:h-[400px] lg:h-[440px]">
+      <div className="relative h-[290px] w-full sm:h-[370px] lg:h-[420px]">
         <div ref={chartContainerRef} className="h-full w-full" />
 
         {loading && (

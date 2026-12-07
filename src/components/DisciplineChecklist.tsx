@@ -40,45 +40,45 @@ export function DisciplineChecklist() {
   };
 
   return (
-    <section className="overflow-hidden rounded-2xl border border-slate-800/90 bg-[#0d1321] shadow-md shadow-black/20">
+    <section className="overflow-hidden rounded-xl border border-slate-800/90 bg-[#0d1321] shadow-sm shadow-black/20">
       <button
         type="button"
         onClick={() => setIsOpen((prev) => !prev)}
-        className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-slate-800/40 active:bg-slate-800/60"
+        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-slate-800/40 active:bg-slate-800/60"
       >
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
           <div
-            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md ${
               allChecked
                 ? 'bg-emerald-500/20 text-emerald-400'
                 : 'bg-amber-500/15 text-amber-400'
             }`}
           >
-            <ShieldCheck className="h-4 w-4" />
+            <ShieldCheck className="h-3.5 w-3.5" />
           </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="truncate text-sm font-semibold text-slate-100">
-                下單前「防衝動 3 題檢查表」
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="truncate text-xs font-semibold text-slate-100">
+              防衝動 3 題檢查表
+            </span>
+            <span
+              className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                allChecked
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                  : 'bg-slate-800 text-slate-300 border border-slate-700'
+              }`}
+            >
+              {checkedCount}/3
+            </span>
+            {allChecked && (
+              <span className="hidden truncate text-[11px] font-medium text-emerald-300 sm:inline">
+                ✅ 符合紀律
               </span>
-              <span
-                className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                  allChecked
-                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                    : 'bg-slate-800 text-slate-300 border border-slate-700'
-                }`}
-              >
-                {checkedCount} / 3
-              </span>
-            </div>
-            <p className="truncate text-xs text-slate-400">
-              {allChecked ? '✅ 符合紀律，可按計畫執行' : '點擊展開確認紀律，避免情緒化追高殺低'}
-            </p>
+            )}
           </div>
         </div>
 
         <span className="shrink-0 text-slate-400">
-          {isOpen ? <ChevronUp className="h-5 w-5" /> : <ChevronDown className="h-5 w-5" />}
+          {isOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
         </span>
       </button>
 
