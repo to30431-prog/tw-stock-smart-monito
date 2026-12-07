@@ -9,6 +9,7 @@ import {
   Settings,
   Sparkles,
 } from 'lucide-react';
+import { fetchAndMergeFugleQuotes } from './api/fugleApi';
 import {
   DEFAULT_SETTINGS,
   deleteStock,
@@ -62,6 +63,11 @@ export default function App() {
   const [lastUpdated, setLastUpdated] = useState<string>('');
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const silentPollingInFlightRef = useRef(false);
+  const watchlistRef = useRef<WatchlistItem[]>(watchlist);
+
+  useEffect(() => {
+    watchlistRef.current = watchlist;
+  }, [watchlist]);
 
   const showToast = useCallback((type: ToastMessage['type'], text: string) => {
     setToast({ type, text });
@@ -78,15 +84,29 @@ export default function App() {
     setError(null);
     try {
       const data = await fetchAllData();
-      setWatchlist(data.watchlist);
+      let finalWatchlist = data.watchlist;
+
+      // 若後端已設定 FUGLE_API_KEY，初次載入亦即時覆蓋為富果最新成交價與漲跌幅
+      if (finalWatchlist.length > 0) {
+        try {
+          const fugle = await fetchAndMergeFugleQuotes(finalWatchlist);
+          if (fugle.configured && fugle.updatedCount > 0) {
+            finalWatchlist = fugle.items;
+          }
+        } catch {
+          // 富果異常時靜默保留 GAS 報價，不影響載入
+        }
+      }
+
+      setWatchlist(finalWatchlist);
       setCandidates(data.candidates);
       setSettings(data.settings);
       setLastUpdated(formatTaipeiTime());
 
       setSelectedStock((prev) => {
         if (prev) return prev;
-        if (data.watchlist.length > 0) {
-          const first = data.watchlist[0];
+        if (finalWatchlist.length > 0) {
+          const first = finalWatchlist[0];
           return { market: first.market, code: first.code, name: first.name };
         }
         return null;
@@ -126,9 +146,27 @@ export default function App() {
 
       silentPollingInFlightRef.current = true;
       try {
-        const updated = await refreshWatchlistQuotes();
-        setWatchlist(updated);
-        setLastUpdated(formatTaipeiTime());
+        // 優先呼叫富果即時報價；若未設定或無回傳再安全回退至 GAS 後端報價
+        const currentList = watchlistRef.current;
+        let updatedViaFugle = false;
+        if (currentList.length > 0) {
+          try {
+            const fugle = await fetchAndMergeFugleQuotes(currentList);
+            if (fugle.configured && fugle.updatedCount > 0) {
+              setWatchlist(fugle.items);
+              setLastUpdated(formatTaipeiTime());
+              updatedViaFugle = true;
+            }
+          } catch {
+            // 富果異常時自動回退至 GAS
+          }
+        }
+
+        if (!updatedViaFugle) {
+          const updated = await refreshWatchlistQuotes();
+          setWatchlist(updated);
+          setLastUpdated(formatTaipeiTime());
+        }
       } catch {
         // 背景靜默刷新失敗不彈 Toast，避免干擾操作
       } finally {
@@ -188,6 +226,21 @@ export default function App() {
   const handleRefreshQuotes = async () => {
     setRefreshing(true);
     try {
+      const currentList = watchlistRef.current;
+      if (currentList.length > 0) {
+        try {
+          const fugle = await fetchAndMergeFugleQuotes(currentList);
+          if (fugle.configured && fugle.updatedCount > 0) {
+            setWatchlist(fugle.items);
+            setLastUpdated(formatTaipeiTime());
+            showToast('success', '✅ 已刷新富果即時報價');
+            return;
+          }
+        } catch {
+          // 富果暫時無回應時安全回退至現有後端報價
+        }
+      }
+
       const updated = await refreshWatchlistQuotes();
       setWatchlist(updated);
       setLastUpdated(formatTaipeiTime());

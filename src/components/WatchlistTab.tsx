@@ -29,6 +29,7 @@ import {
   evaluatePriceAlerts,
   formatPrice,
   formatSignedLots,
+  formatSignedPct,
 } from '../utils/stockHelpers';
 import { DisciplineChecklist } from './DisciplineChecklist';
 import { StockModal, type StockModalPrefill } from './StockModal';
@@ -443,8 +444,23 @@ export function WatchlistTab({
                       })}
                     </div>
 
-                    <div className="shrink-0 font-mono text-base font-bold tracking-tight text-white tabular-nums sm:text-lg">
-                      {formatPrice(item.currentPrice)}
+                    <div className="shrink-0 text-right">
+                      <div className="font-mono text-base font-bold leading-tight tracking-tight text-white tabular-nums sm:text-lg">
+                        {formatPrice(item.currentPrice)}
+                      </div>
+                      {item.changePct !== null && (
+                        <div
+                          className={`font-mono text-[10px] font-bold leading-tight tabular-nums ${
+                            item.changePct > 0
+                              ? 'text-rose-400'
+                              : item.changePct < 0
+                                ? 'text-emerald-400'
+                                : 'text-slate-400'
+                          }`}
+                        >
+                          {formatSignedPct(item.changePct)}
+                        </div>
+                      )}
                     </div>
                   </div>
 

@@ -1,0 +1,86 @@
+import type { WatchlistItem } from '../types';
+import { normalizeStockCode } from '../utils/stockHelpers';
+
+export interface FugleQuoteEntry {
+  code: string;
+  price: number | null;
+  changePct: number | null;
+  change: number | null;
+  prevClose: number | null;
+  isBidAskFallback: boolean;
+  exchange: string;
+}
+
+interface FugleQuotesApiResponse {
+  configured: boolean;
+  source: string;
+  updatedAt?: string;
+  quotes: Record<string, FugleQuoteEntry>;
+}
+
+export interface FugleMergeResult {
+  configured: boolean;
+  updatedCount: number;
+  items: WatchlistItem[];
+}
+
+export async function fetchAndMergeFugleQuotes(
+  watchlist: WatchlistItem[],
+  timeoutMs = 8000
+): Promise<FugleMergeResult> {
+  if (watchlist.length === 0) {
+    return { configured: true, updatedCount: 0, items: watchlist };
+  }
+
+  const symbolsParam = watchlist
+    .map((item) => `${item.market}:${normalizeStockCode(item.code)}`)
+    .join(',');
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(
+      `/api/quotes?symbols=${encodeURIComponent(symbolsParam)}&_t=${Date.now()}`,
+      {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller.signal,
+      }
+    );
+
+    if (!res.ok) {
+      throw new Error(`Fugle proxy error (${res.status})`);
+    }
+
+    const text = await res.text();
+    const data = JSON.parse(text) as FugleQuotesApiResponse;
+
+    if (!data || !data.configured || !data.quotes) {
+      return { configured: false, updatedCount: 0, items: watchlist };
+    }
+
+    let updatedCount = 0;
+    const merged = watchlist.map((item) => {
+      const code = normalizeStockCode(item.code);
+      const q = data.quotes[code];
+      if (!q || q.price === null || !Number.isFinite(q.price) || q.price <= 0) {
+        return item;
+      }
+      updatedCount += 1;
+      return {
+        ...item,
+        currentPrice: q.price,
+        changePct: q.changePct ?? item.changePct,
+      };
+    });
+
+    return {
+      configured: true,
+      updatedCount,
+      items: merged,
+    };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
