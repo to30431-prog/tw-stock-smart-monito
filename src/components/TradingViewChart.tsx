@@ -14,7 +14,7 @@ import {
 } from 'lightweight-charts';
 import { AlertCircle, CandlestickChart, ExternalLink, Loader2, RefreshCw } from 'lucide-react';
 import { fetchKlineData, type CandlePoint, type ChartRange } from '../api/klineApi';
-import type { SelectedChartStock, WatchlistItem } from '../types';
+import type { SelectedChartStock } from '../types';
 import {
   formatPrice,
   formatSignedPct,
@@ -38,8 +38,6 @@ interface TradingViewChartProps {
   stock: SelectedChartStock | null;
   targetPrices?: ChartTargetPrices | null;
   liveQuote?: ChartLiveQuote | null;
-  watchlist?: WatchlistItem[];
-  onSelectStock?: (stock: SelectedChartStock) => void;
 }
 
 interface HoverSummary {
@@ -88,8 +86,6 @@ export function TradingViewChart({
   stock,
   targetPrices,
   liveQuote,
-  watchlist = [],
-  onSelectStock,
 }: TradingViewChartProps) {
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -436,36 +432,6 @@ export function TradingViewChart({
 
   return (
     <section className="overflow-hidden rounded-2xl border border-slate-800/90 bg-[#0d1321] shadow-lg shadow-black/30">
-      {/* 橫向快速切換追蹤股票膠囊列 */}
-      {watchlist.length > 0 && onSelectStock && (
-        <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto whitespace-nowrap border-b border-slate-800/80 bg-[#0a101d] px-3 py-2">
-          {watchlist.map((item) => {
-            const active = stock?.code === item.code;
-            return (
-              <button
-                key={item.code}
-                type="button"
-                onClick={() =>
-                  onSelectStock({
-                    market: item.market,
-                    code: item.code,
-                    name: item.name,
-                  })
-                }
-                className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold transition active:scale-[0.97] ${
-                  active
-                    ? 'border-sky-400 bg-sky-500 text-slate-950 shadow-sm shadow-sky-500/30'
-                    : 'border-slate-700/80 bg-slate-900/80 text-slate-300 hover:border-slate-600 hover:text-white'
-                }`}
-              >
-                <span className="font-mono">{item.code}</span>
-                {item.name && <span>{item.name}</span>}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
       {/* 標題列（含該股即時價格與漲跌） */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 px-3.5 py-2.5">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
@@ -670,8 +636,8 @@ export function TradingViewChart({
           </div>
         )}
 
-      {/* 圖表畫布區域 */}
-      <div className="relative h-[290px] w-full sm:h-[370px] lg:h-[420px]">
+      {/* 圖表畫布區域（針對手機單屏同時容納 K 線＋下方滑動卡片最佳化高度） */}
+      <div className="relative h-[250px] w-full sm:h-[340px] lg:h-[400px]">
         <div ref={chartContainerRef} className="h-full w-full" />
 
         {loading && (

@@ -1,14 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BellOff,
   BellRing,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Loader2,
   Plus,
   RefreshCw,
   Search,
   ShieldAlert,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { fetchKlineData, type CandlePoint } from '../api/klineApi';
 import type {
@@ -98,7 +101,12 @@ export function WatchlistTab({
   onDeleteStock,
   onResetAlert,
 }: WatchlistTabProps) {
-  const chartSectionRef = useRef<HTMLDivElement | null>(null);
+  const carouselRef = useRef<HTMLDivElement | null>(null);
+  const cardRefs = useRef<Record<string, HTMLElement | null>>({});
+  const scrollDebounceRef = useRef<number | null>(null);
+  const isProgrammaticScrollRef = useRef(false);
+
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingStock, setEditingStock] = useState<WatchlistItem | null>(null);
@@ -151,15 +159,94 @@ export function WatchlistTab({
     };
   }, [watchlist]);
 
-  const filteredList = watchlist.filter((item) => {
+  const filteredList = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      item.code.toLowerCase().includes(q) ||
-      item.name.toLowerCase().includes(q) ||
-      item.note.toLowerCase().includes(q)
+    if (!q) return watchlist;
+    return watchlist.filter(
+      (item) =>
+        item.code.toLowerCase().includes(q) ||
+        item.name.toLowerCase().includes(q) ||
+        item.note.toLowerCase().includes(q)
     );
-  });
+  }, [watchlist, searchTerm]);
+
+  const activeIndex = useMemo(() => {
+    if (!selectedStock) return 0;
+    const idx = filteredList.findIndex((item) => item.code === selectedStock.code);
+    return idx >= 0 ? idx : 0;
+  }, [filteredList, selectedStock]);
+
+  // 捲動指定索引的卡片至輪播正中央並切換上方 K 線圖
+  const scrollToCardIndex = useCallback(
+    (index: number) => {
+      const target = filteredList[index];
+      if (!target) return;
+
+      isProgrammaticScrollRef.current = true;
+      onSelectStock({
+        market: target.market,
+        code: target.code,
+        name: target.name,
+      });
+
+      const el = cardRefs.current[target.code];
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      }
+
+      window.setTimeout(() => {
+        isProgrammaticScrollRef.current = false;
+      }, 420);
+    },
+    [filteredList, onSelectStock]
+  );
+
+  // 左右滑動輪播時，偵測目前置中的股票卡片並自動切換上方 K 線圖
+  const handleCarouselScroll = () => {
+    if (isProgrammaticScrollRef.current) return;
+    if (scrollDebounceRef.current !== null) {
+      window.clearTimeout(scrollDebounceRef.current);
+    }
+
+    scrollDebounceRef.current = window.setTimeout(() => {
+      const container = carouselRef.current;
+      if (!container || filteredList.length === 0) return;
+
+      const containerRect = container.getBoundingClientRect();
+      const containerCenter = containerRect.left + containerRect.width / 2;
+
+      let closestItem: WatchlistItem | null = null;
+      let minDist = Number.POSITIVE_INFINITY;
+
+      for (const item of filteredList) {
+        const el = cardRefs.current[item.code];
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        const cardCenter = rect.left + rect.width / 2;
+        const dist = Math.abs(cardCenter - containerCenter);
+        if (dist < minDist) {
+          minDist = dist;
+          closestItem = item;
+        }
+      }
+
+      if (closestItem && closestItem.code !== selectedStock?.code) {
+        onSelectStock({
+          market: closestItem.market,
+          code: closestItem.code,
+          name: closestItem.name,
+        });
+      }
+    }, 110);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (scrollDebounceRef.current !== null) {
+        window.clearTimeout(scrollDebounceRef.current);
+      }
+    };
+  }, []);
 
   const handleOpenAdd = () => {
     setEditingStock(null);
@@ -227,17 +314,6 @@ export function WatchlistTab({
     }
   };
 
-  const handleSelectCard = (item: WatchlistItem, scrollToChart = false) => {
-    onSelectStock({
-      market: item.market,
-      code: item.code,
-      name: item.name,
-    });
-    if (scrollToChart) {
-      chartSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  };
-
   const selectedWatchlistItem = selectedStock
     ? watchlist.find((item) => item.code === selectedStock.code) ?? null
     : null;
@@ -259,115 +335,173 @@ export function WatchlistTab({
     : null;
 
   return (
-    <div className="space-y-3">
-      {/* 互動式技術分析 K 線圖（含頂部橫向股票快速切換膠囊列與即時報價） */}
-      <div ref={chartSectionRef} className="scroll-mt-16">
-        <TradingViewChart
-          stock={selectedStock}
-          targetPrices={targetPrices}
-          liveQuote={liveQuote}
-          watchlist={watchlist}
-          onSelectStock={onSelectStock}
-        />
-      </div>
+    <div className="space-y-2.5">
+      {/* 上半部：K 線圖直接置頂（含即時現價、細虛線價位與右側留白） */}
+      <TradingViewChart
+        stock={selectedStock}
+        targetPrices={targetPrices}
+        liveQuote={liveQuote}
+      />
 
-      {/* 下單前防衝動 3 題檢查表（精簡高度） */}
-      <DisciplineChecklist />
-
-      {/* 自選股操作列 */}
-      <section className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <h2 className="text-sm font-bold text-slate-100 sm:text-base">我的追蹤清單</h2>
-            <span className="rounded-full border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[11px] font-semibold text-slate-300">
-              {watchlist.length} 檔
+      {/* 中間過渡區：單行緊湊狀態與收合式工具列（預設收合，確保單屏同時呈現 K 線與下方卡片） */}
+      <section className="rounded-xl border border-slate-800/90 bg-[#0d1321] px-3 py-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+            <span className="text-xs font-bold text-slate-100">
+              追蹤清單
+              {filteredList.length > 0 && (
+                <span className="ml-1 font-mono text-[11px] font-semibold text-sky-300">
+                  {activeIndex + 1}/{filteredList.length}
+                </span>
+              )}
             </span>
+
             {isLiveMonitoring ? (
               <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-300">
                 <span className="relative flex h-2 w-2">
                   <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
                   <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
                 </span>
-                <span>即時監視中｜最後同步 {lastUpdated || '--:--:--'}</span>
+                <span>即時監視中{lastUpdated ? `｜${lastUpdated}` : ''}</span>
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-400">
-                <span className="h-2 w-2 rounded-full bg-slate-600" />
-                <span>{isMarketOpen ? '前景暫停輪詢' : '盤後待機'}</span>
+              <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                <span className="h-1.5 w-1.5 rounded-full bg-slate-500" />
+                <span>{isMarketOpen ? '提醒已啟用' : '盤後待機'}</span>
               </span>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            {onRefreshFundamentals && (
-              <button
-                type="button"
-                onClick={() => void onRefreshFundamentals()}
-                disabled={refreshingFundamentals}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {refreshingFundamentals && (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
-                )}
-                <span>{refreshingFundamentals ? '⏳ 基本面更新中...' : '📊 更新基本面'}</span>
-              </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {/* 桌面／單手快速左右切卡按鈕 */}
+            {filteredList.length > 1 && (
+              <div className="hidden items-center gap-0.5 sm:inline-flex">
+                <button
+                  type="button"
+                  onClick={() => scrollToCardIndex(Math.max(0, activeIndex - 1))}
+                  disabled={activeIndex <= 0}
+                  aria-label="上一檔股票"
+                  className="rounded-lg border border-slate-700/80 bg-slate-800/70 p-1 text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-35"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    scrollToCardIndex(Math.min(filteredList.length - 1, activeIndex + 1))
+                  }
+                  disabled={activeIndex >= filteredList.length - 1}
+                  aria-label="下一檔股票"
+                  className="rounded-lg border border-slate-700/80 bg-slate-800/70 p-1 text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-35"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
             )}
 
             <button
               type="button"
-              onClick={onRefreshQuotes}
-              disabled={refreshing}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 active:scale-[0.98] disabled:opacity-60"
+              onClick={() => setToolsOpen((prev) => !prev)}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition active:scale-[0.98] ${
+                toolsOpen || searchTerm.trim()
+                  ? 'border-sky-500/50 bg-sky-500/20 text-sky-200'
+                  : 'border-slate-700/80 bg-slate-800/70 text-slate-200 hover:bg-slate-800'
+              }`}
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin text-sky-400' : ''}`} />
-              <span>{refreshing ? '更新中...' : '刷新即時報價'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleOpenAdd}
-              className="inline-flex items-center gap-1 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-sm shadow-sky-500/20 transition hover:bg-sky-400 active:scale-[0.98]"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>新增追蹤</span>
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>⚙️ 工具 / 檢查</span>
+              {toolsOpen ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
             </button>
           </div>
         </div>
 
-        {/* 精簡搜尋列 + 快速試算建議入場價 */}
-        <div className="flex items-center gap-1.5">
-          <div className="relative flex-1 min-w-0">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
-            <input
-              type="text"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="搜尋代號、名稱或輸入代號查建議入場價..."
-              className="w-full rounded-xl border border-slate-800 bg-[#0d1321] py-2 pl-8 pr-3 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500/70 focus:outline-none sm:text-sm"
-            />
-          </div>
+        {/* 展開後的輔助工具與檢查表面板 */}
+        {toolsOpen && (
+          <div className="mt-2.5 space-y-2.5 border-t border-slate-800/80 pt-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onRefreshFundamentals && (
+                <button
+                  type="button"
+                  onClick={() => void onRefreshFundamentals()}
+                  disabled={refreshingFundamentals}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {refreshingFundamentals && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
+                  )}
+                  <span>{refreshingFundamentals ? '⏳ 基本面更新中...' : '📊 更新基本面'}</span>
+                </button>
+              )}
 
-          <button
-            type="button"
-            onClick={handleOpenQuickAdvisor}
-            className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-200 transition hover:bg-sky-500/25 active:scale-[0.98]"
+              <button
+                type="button"
+                onClick={onRefreshQuotes}
+                disabled={refreshing}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 active:scale-[0.98] disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin text-sky-400' : ''}`}
+                />
+                <span>{refreshing ? '更新中...' : '刷新即時報價'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleOpenAdd}
+                className="inline-flex items-center gap-1 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-sm shadow-sky-500/20 transition hover:bg-sky-400 active:scale-[0.98]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>新增追蹤</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <div className="relative flex-1 min-w-0">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="搜尋代號、名稱或輸入代號查建議入場價..."
+                  className="w-full rounded-xl border border-slate-800 bg-[#090d16] py-2 pl-8 pr-3 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500/70 focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={handleOpenQuickAdvisor}
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-200 transition hover:bg-sky-500/25 active:scale-[0.98]"
+              >
+                <span>🎯 建議入場價</span>
+              </button>
+            </div>
+
+            <DisciplineChecklist />
+          </div>
+        )}
+      </section>
+
+      {/* 下半部：水平左右滑動輪播卡片（自動連動上方 K 線圖） */}
+      {filteredList.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-slate-800 bg-[#0d1321]/60 px-5 py-8 text-center">
+          <p className="text-xs font-medium text-slate-300">
+            {watchlist.length === 0
+              ? '目前尚無追蹤股票，點上方「⚙️ 工具 / 檢查」新增追蹤標的。'
+              : '找不到符合搜尋條件的追蹤股票。'}
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <div
+            ref={carouselRef}
+            onScroll={handleCarouselScroll}
+            className="no-scrollbar -mx-4 flex snap-x snap-mandatory gap-2.5 overflow-x-auto px-[5%] pb-1 scroll-smooth sm:mx-0 sm:px-0"
           >
-            <span>🎯 建議入場價</span>
-          </button>
-        </div>
-
-        {/* 高密度緊湊自選股卡片清單（手機一頁約可見 3～4 檔） */}
-        {filteredList.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-800 bg-[#0d1321]/60 px-5 py-10 text-center">
-            <p className="text-xs font-medium text-slate-300 sm:text-sm">
-              {watchlist.length === 0
-                ? '目前尚無追蹤股票，點擊上方「新增追蹤」或從潛力股名單加入。'
-                : '找不到符合搜尋條件的追蹤股票。'}
-            </p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-            {filteredList.map((item) => {
+            {filteredList.map((item, idx) => {
               const isSelected = selectedStock?.code === item.code;
               const alerts = evaluatePriceAlerts(item);
 
@@ -401,14 +535,17 @@ export function WatchlistTab({
               return (
                 <article
                   key={item.code}
-                  onClick={() => handleSelectCard(item, false)}
-                  className={`rounded-xl border px-3 py-2.5 transition ${
+                  ref={(el) => {
+                    cardRefs.current[item.code] = el;
+                  }}
+                  onClick={() => scrollToCardIndex(idx)}
+                  className={`w-[90%] shrink-0 snap-center cursor-pointer rounded-2xl border px-3 py-2.5 transition sm:w-[440px] ${
                     isSelected
-                      ? 'border-sky-500/80 bg-[#111b30] ring-1 ring-sky-500/25'
-                      : 'border-slate-800/90 bg-[#0d1321] hover:border-slate-700 hover:bg-[#10182a]'
+                      ? 'border-sky-500/80 bg-[#111b30] ring-1 ring-sky-500/30 shadow-lg shadow-sky-950/30'
+                      : 'border-slate-800/90 bg-[#0d1321] opacity-85 hover:opacity-100'
                   }`}
                 >
-                  {/* 第 1 行：名稱 + 代號 + 市場 + 精簡綠燈數 + 現價 */}
+                  {/* 第 1 行：名稱 + 代號 + 市場 + 精簡綠燈數 + 現價與漲跌幅 */}
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                       <h3 className="truncate text-sm font-bold text-slate-100">
@@ -602,7 +739,7 @@ export function WatchlistTab({
                     </div>
                   )}
 
-                  {/* 第 3 行：單行三欄目標價位條 + 精簡備註／操作按鈕列 */}
+                  {/* 第 3 行：單行三欄目標價位條 */}
                   <div className="mt-1.5 grid grid-cols-3 gap-1.5 text-[11px]">
                     <div className="flex items-center justify-between rounded-md border border-sky-500/20 bg-sky-500/5 px-2 py-1">
                       <span className="text-sky-300/90">進場</span>
@@ -624,7 +761,7 @@ export function WatchlistTab({
                     </div>
                   </div>
 
-                  {/* 已通知提示（有值才顯示，極致緊湊） */}
+                  {/* 已通知提示（有值才顯示） */}
                   {item.notifiedStatus && (
                     <div
                       className="mt-1.5 flex items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1"
@@ -650,32 +787,20 @@ export function WatchlistTab({
                     </div>
                   )}
 
-                  {/* 底部備註與低高度精簡操作列 */}
+                  {/* 底部備註與精簡編輯／刪除操作列（滑到此卡即自動顯示 K 線，無需看圖按鈕） */}
                   <div
                     className="mt-1.5 flex items-center justify-between gap-2 border-t border-slate-800/70 pt-1.5"
                     onClick={(e) => e.stopPropagation()}
                   >
                     <span className="truncate text-[11px] text-slate-400">
-                      {item.note || (isSelected ? '目前 K 線顯示中' : '')}
+                      {item.note || '左右滑動切換自選股 K 線'}
                     </span>
 
                     <div className="flex shrink-0 items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => handleSelectCard(item, true)}
-                        className={`rounded-md px-2 py-1 text-[11px] font-semibold transition ${
-                          isSelected
-                            ? 'bg-sky-500/20 text-sky-300'
-                            : 'bg-slate-800/70 text-slate-200 hover:bg-slate-800'
-                        }`}
-                      >
-                        📈看圖
-                      </button>
-
-                      <button
-                        type="button"
                         onClick={() => handleOpenEdit(item)}
-                        className="rounded-md bg-slate-800/70 px-2 py-1 text-[11px] font-medium text-slate-200 transition hover:bg-slate-800"
+                        className="rounded-md bg-slate-800/80 px-2 py-1 text-[11px] font-medium text-slate-200 transition hover:bg-slate-700"
                       >
                         ✏️編輯
                       </button>
@@ -698,8 +823,28 @@ export function WatchlistTab({
               );
             })}
           </div>
-        )}
-      </section>
+
+          {/* 輪播進度小圓點（點擊可快速跳轉） */}
+          {filteredList.length > 1 && (
+            <div className="flex items-center justify-center gap-1.5 pt-0.5">
+              {filteredList.map((item, idx) => {
+                const active = idx === activeIndex;
+                return (
+                  <button
+                    key={item.code}
+                    type="button"
+                    aria-label={`切換至 ${item.name || item.code}`}
+                    onClick={() => scrollToCardIndex(idx)}
+                    className={`h-1.5 rounded-full transition-all ${
+                      active ? 'w-5 bg-sky-400' : 'w-1.5 bg-slate-700 hover:bg-slate-500'
+                    }`}
+                  />
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       <StockModal
         isOpen={modalOpen}

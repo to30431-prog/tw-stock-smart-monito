@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tw-stock-monitor-v4';
+const CACHE_NAME = 'tw-stock-monitor-v5';
 const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', (event) => {
