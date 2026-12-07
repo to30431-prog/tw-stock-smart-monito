@@ -103,8 +103,14 @@ async function fetchSingleFugleQuote(
       toPositiveNumber(data.trade?.price);
     let isBidAskFallback = false;
 
-    // 2. 若撮合空窗尚無成交價，取最佳買價或最佳賣價（不硬算平均數、不誤用昨收價）
-    if (price === null) {
+    // 2. 若為大盤指數（IX0001 / IX0043）且盤後無 lastPrice，可取 closePrice
+    const isIndex = code === 'IX0001' || code === 'IX0043';
+    if (price === null && isIndex) {
+      price = toPositiveNumber(data.closePrice);
+    }
+
+    // 3. 若個股撮合空窗尚無成交價，取最佳買價或最佳賣價（不硬算平均數、不誤用昨收價）
+    if (price === null && !isIndex) {
       const bestBid = toPositiveNumber(data.bids?.[0]?.price);
       const bestAsk = toPositiveNumber(data.asks?.[0]?.price);
       price = bestBid ?? bestAsk ?? null;

@@ -152,8 +152,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const market = (rawMarket ?? 'TSE').toUpperCase();
 
   let symbolsToTry: string[];
-  if (code === 'TAIEX' || code === '^TWII') {
+  if (code === 'IX0001' || code === 'TAIEX' || code === '^TWII') {
     symbolsToTry = ['^TWII'];
+  } else if (code === 'IX0043' || code === '^TWOII') {
+    symbolsToTry = ['^TWOII'];
   } else if (market === 'OTC') {
     symbolsToTry = [`${code}.TWO`, `${code}.TW`];
   } else {

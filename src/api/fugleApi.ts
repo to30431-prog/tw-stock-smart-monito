@@ -85,3 +85,41 @@ export async function fetchAndMergeFugleQuotes(
     window.clearTimeout(timer);
   }
 }
+
+export async function fetchSingleFugleQuote(
+  code: string,
+  market: 'TSE' | 'OTC' = 'TSE',
+  timeoutMs = 6000
+): Promise<FugleQuoteEntry | null> {
+  const cleanCode = normalizeStockCode(code);
+  if (!cleanCode) return null;
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(
+      `/api/quotes?symbols=${encodeURIComponent(`${market}:${cleanCode}`)}&_t=${Date.now()}`,
+      {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller.signal,
+      }
+    );
+    if (!res.ok) return null;
+
+    const text = await res.text();
+    const data = JSON.parse(text) as FugleQuotesApiResponse;
+    if (!data || !data.configured || !data.quotes) return null;
+
+    const q = data.quotes[cleanCode];
+    if (!q || q.price === null || !Number.isFinite(q.price) || q.price <= 0) {
+      return null;
+    }
+    return q;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}

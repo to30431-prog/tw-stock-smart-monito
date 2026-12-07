@@ -305,36 +305,65 @@ export function StockModal({
           </div>
 
           {/* 代號 & 名稱 */}
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label htmlFor="stock-code" className="mb-1.5 block text-xs font-medium text-slate-300">
-                股票代號 <span className="text-rose-400">*</span>
-              </label>
-              <input
-                id="stock-code"
-                type="text"
-                inputMode="numeric"
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                disabled={Boolean(editingStock)}
-                placeholder="如 0050、2344"
-                required
-                className="w-full rounded-xl border border-slate-700 bg-slate-900/80 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-              />
-            </div>
+          <div className="space-y-2">
+            {!editingStock && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="text-slate-400">快速帶入指數：</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMarket('TSE');
+                    setCode('IX0001');
+                    setName('加權指數');
+                  }}
+                  className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 font-semibold text-amber-200 transition hover:bg-amber-500/20"
+                >
+                  + 加權指數 IX0001
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMarket('OTC');
+                    setCode('IX0043');
+                    setName('櫃買指數');
+                  }}
+                  className="rounded-lg border border-violet-500/35 bg-violet-500/10 px-2 py-0.5 font-semibold text-violet-200 transition hover:bg-violet-500/20"
+                >
+                  + 櫃買指數 IX0043
+                </button>
+              </div>
+            )}
 
-            <div>
-              <label htmlFor="stock-name" className="mb-1.5 block text-xs font-medium text-slate-300">
-                股票名稱（選填）
-              </label>
-              <input
-                id="stock-name"
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="如 華邦電"
-                className="w-full rounded-xl border border-slate-700 bg-slate-900/80 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
-              />
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="stock-code" className="mb-1.5 block text-xs font-medium text-slate-300">
+                  股票代號 <span className="text-rose-400">*</span>
+                </label>
+                <input
+                  id="stock-code"
+                  type="text"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  disabled={Boolean(editingStock)}
+                  placeholder="如 0050、2344、IX0001"
+                  required
+                  className="w-full rounded-xl border border-slate-700 bg-slate-900/80 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="stock-name" className="mb-1.5 block text-xs font-medium text-slate-300">
+                  股票名稱（選填）
+                </label>
+                <input
+                  id="stock-name"
+                  type="text"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="如 華邦電、加權指數"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-900/80 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+                />
+              </div>
             </div>
           </div>
 

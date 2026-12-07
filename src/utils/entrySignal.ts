@@ -1,6 +1,6 @@
 import type { CandlePoint } from '../api/klineApi';
 import type { WatchlistItem } from '../types';
-import { formatPrice } from './stockHelpers';
+import { formatPrice, isIndexCode } from './stockHelpers';
 
 export type PassiveSignalLevel = 'ready' | 'watch' | 'invalid' | 'waiting';
 
@@ -216,6 +216,15 @@ export interface SafetySummaryEvaluation {
 }
 
 export function evaluateFundamentalLight(item: WatchlistItem): FundamentalEvaluation {
+  // 0. 大盤指數（IX0001 / IX0043）優先顯示 ⚪ 大盤指數，不適用個股 PE / YoY
+  if (isIndexCode(item.code)) {
+    return {
+      level: 'etf',
+      badgeText: '⚪ 大盤指數',
+      reason: '大盤指數代表整體市場位階與多空趨勢，不適用個股財報評分，可搭配支撐／壓力線提醒。',
+    };
+  }
+
   const isEtf = /^00\d+/.test(item.code);
   const rawLight = item.fundamentalLight.trim();
 

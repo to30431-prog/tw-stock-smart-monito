@@ -9,6 +9,24 @@ export function normalizeStockCode(raw: unknown): string {
   return cleaned;
 }
 
+export function isIndexCode(code: string): boolean {
+  const clean = normalizeStockCode(code);
+  return (
+    clean === 'IX0001' ||
+    clean === 'IX0043' ||
+    clean === 'TAIEX' ||
+    clean === '^TWII' ||
+    clean === '^TWOII'
+  );
+}
+
+export function getIndexDisplayName(code: string): string | null {
+  const clean = normalizeStockCode(code);
+  if (clean === 'IX0001' || clean === 'TAIEX' || clean === '^TWII') return '加權指數';
+  if (clean === 'IX0043' || clean === '^TWOII') return '櫃買指數';
+  return null;
+}
+
 /**
  * 依台股跳動單位（Tick Size）四捨五入至最多小數點後兩位
  */
@@ -27,6 +45,12 @@ export function roundTwStockPrice(price: number): number {
 
 export function getTradingViewSymbol(market: MarketType, code: string): string {
   const cleanCode = normalizeStockCode(code);
+  if (cleanCode === 'IX0001' || cleanCode === 'TAIEX' || cleanCode === '^TWII') {
+    return 'TWSE:TAIEX';
+  }
+  if (cleanCode === 'IX0043' || cleanCode === '^TWOII') {
+    return 'TPEX:IX0043';
+  }
   return market === 'OTC' ? `TPEX:${cleanCode}` : `TWSE:${cleanCode}`;
 }
 

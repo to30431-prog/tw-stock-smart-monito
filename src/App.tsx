@@ -25,6 +25,7 @@ import { SettingsTab } from './components/SettingsTab';
 import { WatchlistTab } from './components/WatchlistTab';
 import {
   formatTaipeiTime,
+  isIndexCode,
   isTaiwanMarketOpen,
   normalizeStockCode,
 } from './utils/stockHelpers';
@@ -166,7 +167,24 @@ export default function App() {
 
         if (!updatedViaFugle) {
           const updated = await refreshWatchlistQuotes();
-          setWatchlist(updated);
+          // 若後端 MIS 無 IX0001/IX0043 報價，保留既有富果指數點數不被 null 覆蓋
+          const prevMap = new Map(currentList.map((i) => [i.code, i]));
+          setWatchlist(
+            updated.map((item) => {
+              if (isIndexCode(item.code) && item.currentPrice === null) {
+                const prev = prevMap.get(item.code);
+                if (prev && prev.currentPrice !== null) {
+                  return {
+                    ...item,
+                    currentPrice: prev.currentPrice,
+                    change: prev.change,
+                    changePct: prev.changePct,
+                  };
+                }
+              }
+              return item;
+            })
+          );
           setLastUpdated(formatTaipeiTime());
         }
       } catch {
@@ -245,7 +263,23 @@ export default function App() {
       }
 
       const updated = await refreshWatchlistQuotes();
-      setWatchlist(updated);
+      const prevMap = new Map(currentList.map((i) => [i.code, i]));
+      setWatchlist(
+        updated.map((item) => {
+          if (isIndexCode(item.code) && item.currentPrice === null) {
+            const prev = prevMap.get(item.code);
+            if (prev && prev.currentPrice !== null) {
+              return {
+                ...item,
+                currentPrice: prev.currentPrice,
+                change: prev.change,
+                changePct: prev.changePct,
+              };
+            }
+          }
+          return item;
+        })
+      );
       setLastUpdated(formatTaipeiTime());
       showToast('success', '已刷新即時報價');
     } catch (err) {

@@ -18,7 +18,9 @@ import type { SelectedChartStock } from '../types';
 import {
   formatPrice,
   formatSignedPct,
+  getIndexDisplayName,
   getTradingViewSymbol,
+  isIndexCode,
   normalizeStockCode,
 } from '../utils/stockHelpers';
 
@@ -38,6 +40,7 @@ interface TradingViewChartProps {
   stock: SelectedChartStock | null;
   targetPrices?: ChartTargetPrices | null;
   liveQuote?: ChartLiveQuote | null;
+  onSelectMarketIndex?: () => void;
 }
 
 interface HoverSummary {
@@ -86,6 +89,7 @@ export function TradingViewChart({
   stock,
   targetPrices,
   liveQuote,
+  onSelectMarketIndex,
 }: TradingViewChartProps) {
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -109,10 +113,29 @@ export function TradingViewChart({
   const [showMA60, setShowMA60] = useState(true);
   const [hoverInfo, setHoverInfo] = useState<HoverSummary | null>(null);
 
-  const displayCode = stock ? normalizeStockCode(stock.code) : 'TAIEX';
+  const displayCode = stock ? normalizeStockCode(stock.code) : 'IX0001';
   const market = stock?.market ?? 'TSE';
   const currentStockKey = `${displayCode}:${market}`;
   const tvSymbol = stock ? getTradingViewSymbol(market, displayCode) : 'TWSE:TAIEX';
+  const isViewingMarketIndex = displayCode === 'IX0001' || displayCode === 'TAIEX';
+  const isCurrentIndex = isIndexCode(displayCode);
+  const indexTitle = getIndexDisplayName(displayCode);
+
+  // 若為大盤指數且尚未有外部即時報價，安全以最新兩根日 K 計算點數與漲跌作為備援
+  const effectiveLiveQuote = useMemo<ChartLiveQuote | null>(() => {
+    if (liveQuote && liveQuote.price !== null) return liveQuote;
+    if (isCurrentIndex && candles.length > 0 && loadedStockKey === currentStockKey) {
+      const last = candles[candles.length - 1];
+      const prev = candles.length >= 2 ? candles[candles.length - 2] : null;
+      const change = prev ? Number((last.close - prev.close).toFixed(2)) : null;
+      const changePct =
+        prev && prev.close > 0
+          ? Number((((last.close - prev.close) / prev.close) * 100).toFixed(2))
+          : null;
+      return { price: last.close, change, changePct };
+    }
+    return liveQuote ?? null;
+  }, [liveQuote, isCurrentIndex, candles, loadedStockKey, currentStockKey]);
 
   // 計算均線與查表 Map
   const { ma5Data, ma20Data, ma60Data, lookupByTime } = useMemo(() => {
@@ -443,19 +466,25 @@ export function TradingViewChart({
               <div className="flex items-center gap-1.5">
                 <h2 className="truncate text-sm font-semibold text-slate-100">
                   {stock
-                    ? `${stock.name || displayCode} (${displayCode})`
-                    : '台股加權指數 (TAIEX)'}
+                    ? `${stock.name || indexTitle || displayCode} (${displayCode})`
+                    : '加權指數 (IX0001)'}
                 </h2>
-                {stock && (
-                  <span
-                    className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wider ${
-                      market === 'OTC'
-                        ? 'border border-violet-500/30 bg-violet-500/20 text-violet-300'
-                        : 'border border-sky-500/30 bg-sky-500/20 text-sky-300'
-                    }`}
-                  >
-                    {market}
+                {isCurrentIndex ? (
+                  <span className="shrink-0 rounded border border-slate-600/70 bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200">
+                    大盤指數
                   </span>
+                ) : (
+                  stock && (
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wider ${
+                        market === 'OTC'
+                          ? 'border border-violet-500/30 bg-violet-500/20 text-violet-300'
+                          : 'border border-sky-500/30 bg-sky-500/20 text-sky-300'
+                      }`}
+                    >
+                      {market}
+                    </span>
+                  )
                 )}
               </div>
               <p className="text-[11px] text-slate-400">
@@ -465,41 +494,43 @@ export function TradingViewChart({
           </div>
 
           {/* 即時盤中價格與漲跌（隨 15 秒更新同步跳動） */}
-          {liveQuote && liveQuote.price !== null && (
+          {effectiveLiveQuote && effectiveLiveQuote.price !== null && (
             <div className="flex items-baseline gap-1.5 rounded-xl border border-slate-800/90 bg-slate-900/75 px-2.5 py-1">
               <span
                 className={`font-mono text-lg font-bold leading-none tracking-tight tabular-nums sm:text-xl ${
-                  (liveQuote.changePct ?? liveQuote.change ?? 0) > 0
+                  (effectiveLiveQuote.changePct ?? effectiveLiveQuote.change ?? 0) > 0
                     ? 'text-rose-400'
-                    : (liveQuote.changePct ?? liveQuote.change ?? 0) < 0
+                    : (effectiveLiveQuote.changePct ?? effectiveLiveQuote.change ?? 0) < 0
                       ? 'text-emerald-400'
                       : 'text-white'
                 }`}
               >
-                {formatPrice(liveQuote.price)}
+                {formatPrice(effectiveLiveQuote.price)}
               </span>
 
-              {(liveQuote.change !== null || liveQuote.changePct !== null) && (
+              {(effectiveLiveQuote.change !== null || effectiveLiveQuote.changePct !== null) && (
                 <span
                   className={`font-mono text-xs font-bold leading-none tabular-nums ${
-                    (liveQuote.changePct ?? liveQuote.change ?? 0) > 0
+                    (effectiveLiveQuote.changePct ?? effectiveLiveQuote.change ?? 0) > 0
                       ? 'text-rose-400'
-                      : (liveQuote.changePct ?? liveQuote.change ?? 0) < 0
+                      : (effectiveLiveQuote.changePct ?? effectiveLiveQuote.change ?? 0) < 0
                         ? 'text-emerald-400'
                         : 'text-slate-400'
                   }`}
                 >
-                  {liveQuote.change !== null && (
+                  {effectiveLiveQuote.change !== null && (
                     <span>
-                      {liveQuote.change > 0 ? `+${liveQuote.change.toFixed(2)}` : liveQuote.change.toFixed(2)}
+                      {effectiveLiveQuote.change > 0
+                        ? `+${effectiveLiveQuote.change.toFixed(2)}`
+                        : effectiveLiveQuote.change.toFixed(2)}
                     </span>
                   )}
-                  {liveQuote.change !== null && liveQuote.changePct !== null && ' '}
-                  {liveQuote.changePct !== null && (
+                  {effectiveLiveQuote.change !== null && effectiveLiveQuote.changePct !== null && ' '}
+                  {effectiveLiveQuote.changePct !== null && (
                     <span>
-                      {liveQuote.change !== null
-                        ? `(${formatSignedPct(liveQuote.changePct)})`
-                        : formatSignedPct(liveQuote.changePct)}
+                      {effectiveLiveQuote.change !== null
+                        ? `(${formatSignedPct(effectiveLiveQuote.changePct)})`
+                        : formatSignedPct(effectiveLiveQuote.changePct)}
                     </span>
                   )}
                 </span>
@@ -509,6 +540,21 @@ export function TradingViewChart({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {/* 一鍵看大盤按鈕 */}
+          {onSelectMarketIndex && (
+            <button
+              type="button"
+              onClick={onSelectMarketIndex}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition active:scale-[0.97] ${
+                isViewingMarketIndex
+                  ? 'border-amber-400/70 bg-amber-500/20 text-amber-200 shadow-sm shadow-amber-500/15'
+                  : 'border-slate-700/80 bg-slate-800/70 text-slate-200 hover:border-slate-600 hover:bg-slate-800'
+              }`}
+            >
+              <span>📊 大盤</span>
+            </button>
+          )}
+
           {/* 區間切換 */}
           <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900/80 p-0.5">
             {RANGE_OPTIONS.map((opt) => (

@@ -13,6 +13,7 @@ import {
   ShieldAlert,
   SlidersHorizontal,
 } from 'lucide-react';
+import { fetchSingleFugleQuote } from '../api/fugleApi';
 import { fetchKlineData, type CandlePoint } from '../api/klineApi';
 import type {
   CandidateItem,
@@ -33,10 +34,11 @@ import {
   formatPrice,
   formatSignedLots,
   formatSignedPct,
+  isIndexCode,
 } from '../utils/stockHelpers';
 import { DisciplineChecklist } from './DisciplineChecklist';
 import { StockModal, type StockModalPrefill } from './StockModal';
-import { TradingViewChart } from './TradingViewChart';
+import { TradingViewChart, type ChartLiveQuote } from './TradingViewChart';
 
 // 模組層級快取，避免分頁切換時重複抓取相同股票 K 線
 const cardKlineCache = new Map<string, CandlePoint[]>();
@@ -114,9 +116,40 @@ export function WatchlistTab({
   const [autoQueryAdvisor, setAutoQueryAdvisor] = useState(false);
   const [busyCode, setBusyCode] = useState<string | null>(null);
   const [expandedCardCode, setExpandedCardCode] = useState<string | null>(null);
+  const [indexLiveQuote, setIndexLiveQuote] = useState<ChartLiveQuote | null>(null);
   const [klineMap, setKlineMap] = useState<Record<string, CandlePoint[]>>(() =>
     Object.fromEntries(cardKlineCache.entries())
   );
+
+  // 若目前檢視的標的是大盤指數且未在追蹤清單內（或剛點擊「📊 大盤」），向富果抓取最新指數點數
+  useEffect(() => {
+    if (!selectedStock || !isIndexCode(selectedStock.code)) return;
+    const inWatchlist = watchlist.find((item) => item.code === selectedStock.code);
+    if (inWatchlist && inWatchlist.currentPrice !== null) return;
+
+    let cancelled = false;
+    fetchSingleFugleQuote(selectedStock.code, selectedStock.market).then((q) => {
+      if (cancelled || !q) return;
+      setIndexLiveQuote({
+        price: q.price,
+        change: q.change,
+        changePct: q.changePct,
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedStock, watchlist, lastUpdated]);
+
+  const handleSelectMarketIndex = useCallback(() => {
+    const existing = watchlist.find((item) => item.code === 'IX0001');
+    onSelectStock({
+      market: 'TSE',
+      code: 'IX0001',
+      name: existing?.name || '加權指數',
+    });
+  }, [watchlist, onSelectStock]);
 
   // 潛力名單中若有對應代號的法人數據，作為籌碼安全備援
   const candidateInstMap = useMemo(() => {
@@ -332,15 +365,18 @@ export function WatchlistTab({
         change: selectedWatchlistItem.change,
         changePct: selectedWatchlistItem.changePct,
       }
-    : null;
+    : selectedStock && isIndexCode(selectedStock.code)
+      ? indexLiveQuote
+      : null;
 
   return (
     <div className="space-y-2.5">
-      {/* 上半部：K 線圖直接置頂（含即時現價、細虛線價位與右側留白） */}
+      {/* 上半部：K 線圖直接置頂（含即時現價、細虛線價位、右側留白與 📊 大盤快速切換） */}
       <TradingViewChart
         stock={selectedStock}
         targetPrices={targetPrices}
         liveQuote={liveQuote}
+        onSelectMarketIndex={handleSelectMarketIndex}
       />
 
       {/* 中間過渡區：單行緊湊狀態與收合式工具列（預設收合，確保單屏同時呈現 K 線與下方卡片） */}
@@ -524,13 +560,16 @@ export function WatchlistTab({
                     : '🟡';
               const compactSummary = `${summaryEmoji} ${safetySummary.greenCount}/${safetySummary.totalCount}`;
 
+              const isIndexItem = isIndexCode(item.code);
               const yoyText =
-                item.revenueYoY !== null
+                !isIndexItem && item.revenueYoY !== null
                   ? `${item.revenueYoY > 0 ? '+' : ''}${item.revenueYoY.toFixed(1)}%`
                   : null;
-              const peText = item.pe !== null ? item.pe.toFixed(1) : null;
+              const peText = !isIndexItem && item.pe !== null ? item.pe.toFixed(1) : null;
               const yieldText =
-                item.dividendYield !== null ? `${item.dividendYield.toFixed(1)}%` : null;
+                !isIndexItem && item.dividendYield !== null
+                  ? `${item.dividendYield.toFixed(1)}%`
+                  : null;
 
               return (
                 <article
