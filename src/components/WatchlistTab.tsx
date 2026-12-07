@@ -49,6 +49,8 @@ interface WatchlistTabProps {
   onSelectStock: (stock: SelectedChartStock) => void;
   refreshing: boolean;
   refreshingFundamentals?: boolean;
+  isMarketOpen?: boolean;
+  lastUpdated?: string;
   onRefreshQuotes: () => Promise<void>;
   onRefreshFundamentals?: () => Promise<void>;
   onUpsertStock: (payload: UpsertStockPayload) => Promise<void>;
@@ -83,6 +85,8 @@ export function WatchlistTab({
   onSelectStock,
   refreshing,
   refreshingFundamentals = false,
+  isMarketOpen = false,
+  lastUpdated = '',
   onRefreshQuotes,
   onRefreshFundamentals,
   onUpsertStock,
@@ -248,11 +252,22 @@ export function WatchlistTab({
       {/* 自選股操作列 */}
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-bold text-slate-100">我的追蹤清單</h2>
             <span className="rounded-full border border-slate-700 bg-slate-800/80 px-2.5 py-0.5 text-xs font-semibold text-slate-300">
               {watchlist.length} 檔
             </span>
+            {isMarketOpen ? (
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-300/90">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                <span>即時更新中｜最後同步 {lastUpdated || '--:--:--'}</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-400">
+                <span className="h-1.5 w-1.5 rounded-full bg-slate-500" />
+                <span>盤後休市</span>
+              </span>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">

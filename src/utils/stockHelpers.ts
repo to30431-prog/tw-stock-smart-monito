@@ -103,3 +103,35 @@ export function calcDistancePct(current: number | null, target: number | null): 
   const sign = pct > 0 ? '+' : '';
   return `${sign}${pct.toFixed(1)}%`;
 }
+
+/**
+ * 判斷目前是否為台股盤中時段（台北時間 週一至週五 09:00–13:35）
+ */
+export function isTaiwanMarketOpen(now: Date = new Date()): boolean {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Taipei',
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+
+  const weekday = parts.find((p) => p.type === 'weekday')?.value ?? '';
+  if (weekday === 'Sat' || weekday === 'Sun') return false;
+
+  const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
+  const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+  const minutesOfDay = (hour === 24 ? 0 : hour) * 60 + minute;
+
+  return minutesOfDay >= 9 * 60 && minutesOfDay <= 13 * 60 + 35;
+}
+
+export function formatTaipeiTime(date: Date = new Date()): string {
+  return date.toLocaleTimeString('zh-TW', {
+    timeZone: 'Asia/Taipei',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+}

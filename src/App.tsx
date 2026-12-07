@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -22,7 +22,11 @@ import {
 import { CandidatesTab } from './components/CandidatesTab';
 import { SettingsTab } from './components/SettingsTab';
 import { WatchlistTab } from './components/WatchlistTab';
-import { normalizeStockCode } from './utils/stockHelpers';
+import {
+  formatTaipeiTime,
+  isTaiwanMarketOpen,
+  normalizeStockCode,
+} from './utils/stockHelpers';
 import type {
   CandidateItem,
   SelectedChartStock,
@@ -53,9 +57,11 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshingFundamentals, setRefreshingFundamentals] = useState(false);
+  const [isMarketOpen, setIsMarketOpen] = useState<boolean>(() => isTaiwanMarketOpen());
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<string>('');
   const [toast, setToast] = useState<ToastMessage | null>(null);
+  const silentPollingInFlightRef = useRef(false);
 
   const showToast = useCallback((type: ToastMessage['type'], text: string) => {
     setToast({ type, text });
@@ -75,13 +81,7 @@ export default function App() {
       setWatchlist(data.watchlist);
       setCandidates(data.candidates);
       setSettings(data.settings);
-      setLastUpdated(
-        new Date().toLocaleTimeString('zh-TW', {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        })
-      );
+      setLastUpdated(formatTaipeiTime());
 
       setSelectedStock((prev) => {
         if (prev) return prev;
@@ -102,18 +102,95 @@ export default function App() {
     void loadAll(true);
   }, [loadAll]);
 
+  // 盤中（週一至週五 09:00–13:35 台北時間）且位於自選看盤頁前景時，每 15 秒靜默更新追蹤清單
+  useEffect(() => {
+    const POLL_INTERVAL_MS = 15000;
+    let timerId: number | null = null;
+
+    const clearPollTimer = () => {
+      if (timerId !== null) {
+        window.clearInterval(timerId);
+        timerId = null;
+      }
+    };
+
+    const runSilentRefresh = async () => {
+      const openNow = isTaiwanMarketOpen();
+      setIsMarketOpen(openNow);
+      if (!openNow) {
+        clearPollTimer();
+        return;
+      }
+      if (document.visibilityState !== 'visible') return;
+      if (silentPollingInFlightRef.current) return;
+
+      silentPollingInFlightRef.current = true;
+      try {
+        const updated = await refreshWatchlistQuotes();
+        setWatchlist(updated);
+        setLastUpdated(formatTaipeiTime());
+      } catch {
+        // 背景靜默刷新失敗不彈 Toast，避免干擾操作
+      } finally {
+        silentPollingInFlightRef.current = false;
+      }
+    };
+
+    const startPollingIfEligible = (fetchImmediately: boolean) => {
+      clearPollTimer();
+      const openNow = isTaiwanMarketOpen();
+      setIsMarketOpen(openNow);
+
+      if (activeTab !== 'watchlist' || document.visibilityState !== 'visible' || !openNow) {
+        return;
+      }
+
+      if (fetchImmediately) {
+        void runSilentRefresh();
+      }
+      timerId = window.setInterval(() => {
+        void runSilentRefresh();
+      }, POLL_INTERVAL_MS);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') {
+        // 切背景、關分頁或手機鎖屏立即停止計時器
+        clearPollTimer();
+      } else {
+        // 切回前景立即靜默抓一次並恢復 15 秒輪詢
+        startPollingIfEligible(true);
+      }
+    };
+
+    // 每 60 秒檢查一次是否跨越 09:00 / 13:35 盤中邊界（僅前景）
+    const marketClockId = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      const openNow = isTaiwanMarketOpen();
+      setIsMarketOpen(openNow);
+      if (openNow && activeTab === 'watchlist' && timerId === null) {
+        startPollingIfEligible(true);
+      } else if (!openNow && timerId !== null) {
+        clearPollTimer();
+      }
+    }, 60000);
+
+    startPollingIfEligible(false);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      clearPollTimer();
+      window.clearInterval(marketClockId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [activeTab]);
+
   const handleRefreshQuotes = async () => {
     setRefreshing(true);
     try {
       const updated = await refreshWatchlistQuotes();
       setWatchlist(updated);
-      setLastUpdated(
-        new Date().toLocaleTimeString('zh-TW', {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        })
-      );
+      setLastUpdated(formatTaipeiTime());
       showToast('success', '已刷新即時報價');
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : '刷新報價失敗');
@@ -135,13 +212,7 @@ export default function App() {
         setCandidates(fresh.candidates);
         setSettings(fresh.settings);
       }
-      setLastUpdated(
-        new Date().toLocaleTimeString('zh-TW', {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        })
-      );
+      setLastUpdated(formatTaipeiTime());
       showToast('success', '✅ 基本面與燈號已更新');
     } catch (err) {
       const detail = err instanceof Error && err.message ? `（${err.message}）` : '';
@@ -159,13 +230,7 @@ export default function App() {
       setWatchlist(fresh.watchlist);
       setCandidates(fresh.candidates);
       setSettings(fresh.settings);
-      setLastUpdated(
-        new Date().toLocaleTimeString('zh-TW', {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        })
-      );
+      setLastUpdated(formatTaipeiTime());
 
       const normalizedCode = normalizeStockCode(payload.code);
       const matched = fresh.watchlist.find((item) => item.code === normalizedCode);
@@ -191,13 +256,7 @@ export default function App() {
       setWatchlist(fresh.watchlist);
       setCandidates(fresh.candidates);
       setSettings(fresh.settings);
-      setLastUpdated(
-        new Date().toLocaleTimeString('zh-TW', {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        })
-      );
+      setLastUpdated(formatTaipeiTime());
       setSelectedStock((prev) => {
         if (!prev || prev.code !== normalizedCode) return prev;
         if (fresh.watchlist.length > 0) {
@@ -366,6 +425,8 @@ export default function App() {
                 onSelectStock={setSelectedStock}
                 refreshing={refreshing}
                 refreshingFundamentals={refreshingFundamentals}
+                isMarketOpen={isMarketOpen}
+                lastUpdated={lastUpdated}
                 onRefreshQuotes={handleRefreshQuotes}
                 onRefreshFundamentals={handleRefreshFundamentals}
                 onUpsertStock={handleUpsertStock}
