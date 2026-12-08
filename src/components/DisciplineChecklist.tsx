@@ -18,11 +18,13 @@ const MANUAL_ITEMS = [
 
 interface DisciplineChecklistProps {
   autoChecklist?: AutoChecklistResult | null;
+  extraRiskAlerts?: string[];
   stockLabel?: string;
 }
 
 export function DisciplineChecklist({
   autoChecklist = null,
+  extraRiskAlerts = [],
   stockLabel,
 }: DisciplineChecklistProps) {
   const [isOpen, setIsOpen] = useState(false);
@@ -68,6 +70,11 @@ export function DisciplineChecklist({
             <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${badgeStyle}`}>
               {isAutoMode ? `自動 ${passCount}/3 綠燈` : `${passCount}/3`}
             </span>
+            {extraRiskAlerts.length > 0 && (
+              <span className="shrink-0 rounded-full border border-rose-500/45 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-bold text-rose-300">
+                ⚠️ 風險警戒
+              </span>
+            )}
           </div>
         </div>
 
@@ -115,6 +122,20 @@ export function DisciplineChecklist({
                   <ul className="list-disc pl-5 space-y-0.5 text-[11px] text-amber-200/95">
                     {autoChecklist.pauseReasons.map((reason) => (
                       <li key={reason}>{reason}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {extraRiskAlerts.length > 0 && (
+                <div className="rounded-xl border border-rose-500/45 bg-rose-500/15 px-3 py-2 text-xs text-rose-100 space-y-1">
+                  <div className="flex items-center gap-1.5 font-bold text-rose-300">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    <span>額外風控警戒提醒：</span>
+                  </div>
+                  <ul className="list-disc pl-5 space-y-0.5 text-[11px] text-rose-200">
+                    {extraRiskAlerts.map((alert) => (
+                      <li key={alert}>{alert}</li>
                     ))}
                   </ul>
                 </div>

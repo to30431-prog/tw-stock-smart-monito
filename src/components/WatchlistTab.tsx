@@ -37,7 +37,9 @@ import {
   isIndexCode,
 } from '../utils/stockHelpers';
 import {
+  analyzeMarketRegime,
   analyzeTechnical,
+  type MarketRegimeAnalysis,
   type SignalTone,
   type TechnicalAnalysisResult,
 } from '../utils/technicalAnalyzer';
@@ -174,17 +176,24 @@ export function WatchlistTab({
     return map;
   }, [candidates]);
 
-  // 背景靜默載入自選股近 3 個月日線以計算均線、量價標籤與被動進場燈號
+  // 背景靜默載入自選股與加權指數（IX0001）近 3 個月日線以計算均線、大盤濾網、ATR 與進場燈號
   useEffect(() => {
     let cancelled = false;
-    const missing = watchlist.filter((item) => !cardKlineCache.has(item.code));
-    if (missing.length === 0) return;
+    const targets: Array<{ code: string; market: 'TSE' | 'OTC' }> = watchlist
+      .filter((item) => !cardKlineCache.has(item.code))
+      .map((item) => ({ code: item.code, market: item.market }));
+
+    if (!cardKlineCache.has('IX0001') && !targets.some((t) => t.code === 'IX0001')) {
+      targets.push({ code: 'IX0001', market: 'TSE' });
+    }
+
+    if (targets.length === 0) return;
 
     Promise.allSettled(
-      missing.map(async (item) => {
-        const res = await fetchKlineData(item.code, item.market, '3mo');
-        cardKlineCache.set(item.code, res.candles);
-        return [item.code, res.candles] as const;
+      targets.map(async (target) => {
+        const res = await fetchKlineData(target.code, target.market, '3mo');
+        cardKlineCache.set(target.code, res.candles);
+        return [target.code, res.candles] as const;
       })
     ).then((results) => {
       if (cancelled) return;
@@ -203,6 +212,36 @@ export function WatchlistTab({
       cancelled = true;
     };
   }, [watchlist]);
+
+  // 取得大盤（IX0001）即時點數與漲跌幅以驅動系統性風險濾網
+  useEffect(() => {
+    const inWatchlist = watchlist.find((item) => item.code === 'IX0001');
+    if (inWatchlist && inWatchlist.currentPrice !== null) return;
+
+    let cancelled = false;
+    fetchSingleFugleQuote('IX0001', 'TSE').then((q) => {
+      if (cancelled || !q) return;
+      setIndexLiveQuote({
+        price: q.price,
+        change: q.change,
+        changePct: q.changePct,
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [watchlist, lastUpdated]);
+
+  const marketRegime = useMemo<MarketRegimeAnalysis | null>(() => {
+    const indexCandles = klineMap.IX0001;
+    if (!indexCandles || indexCandles.length < 5) return null;
+    const trackedIndex = watchlist.find((item) => item.code === 'IX0001');
+    return analyzeMarketRegime(indexCandles, {
+      currentPrice: trackedIndex?.currentPrice ?? indexLiveQuote?.price ?? null,
+      changePct: trackedIndex?.changePct ?? indexLiveQuote?.changePct ?? null,
+    });
+  }, [klineMap, watchlist, indexLiveQuote]);
 
   const filteredList = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -403,18 +442,26 @@ export function WatchlistTab({
     const item = selectedWatchlistItem;
     const effectiveInst =
       item?.inst3dNetLots ?? candidateInstMap.get(selectedStock.code) ?? null;
-    return analyzeTechnical(candles, {
-      currentPrice: item?.currentPrice ?? liveQuote?.price ?? null,
-      open: item?.intradayOpen ?? null,
-      high: item?.intradayHigh ?? null,
-      low: item?.intradayLow ?? null,
-      avgPrice: item?.avgPrice ?? null,
-      volumeLots: item?.intradayVolumeLots ?? null,
-      tradeValue: item?.intradayTradeValue ?? null,
-      inst3dNetLots: effectiveInst,
-      marginChangeLots: item?.marginChangeLots ?? null,
-    });
-  }, [selectedStock, selectedWatchlistItem, klineMap, candidateInstMap, liveQuote]);
+    return analyzeTechnical(
+      candles,
+      {
+        currentPrice: item?.currentPrice ?? liveQuote?.price ?? null,
+        open: item?.intradayOpen ?? null,
+        high: item?.intradayHigh ?? null,
+        low: item?.intradayLow ?? null,
+        avgPrice: item?.avgPrice ?? null,
+        volumeLots: item?.intradayVolumeLots ?? null,
+        tradeValue: item?.intradayTradeValue ?? null,
+        inst3dNetLots: effectiveInst,
+        marginChangeLots: item?.marginChangeLots ?? null,
+      },
+      new Date(),
+      {
+        marketRegime,
+        customStopLoss: item?.stopLossPrice ?? null,
+      }
+    );
+  }, [selectedStock, selectedWatchlistItem, klineMap, candidateInstMap, liveQuote, marketRegime]);
 
   return (
     <div className="space-y-2.5">
@@ -578,6 +625,7 @@ export function WatchlistTab({
 
             <DisciplineChecklist
               autoChecklist={selectedTechnical?.checklist ?? null}
+              extraRiskAlerts={selectedTechnical?.risk.extraRiskAlerts ?? []}
               stockLabel={
                 selectedStock
                   ? `${selectedStock.code} ${selectedStock.name || ''}`.trim()
@@ -617,17 +665,25 @@ export function WatchlistTab({
               const signal = evaluatePassiveEntrySignal(enrichedItem, klineMap[item.code]);
               const fundamental = evaluateFundamentalLight(enrichedItem);
               const safetySummary = evaluateSafetySummary(signal, fundamental);
-              const tech = analyzeTechnical(klineMap[item.code] ?? [], {
-                currentPrice: item.currentPrice,
-                open: item.intradayOpen,
-                high: item.intradayHigh,
-                low: item.intradayLow,
-                avgPrice: item.avgPrice,
-                volumeLots: item.intradayVolumeLots,
-                tradeValue: item.intradayTradeValue,
-                inst3dNetLots: effectiveInstLots,
-                marginChangeLots: item.marginChangeLots,
-              });
+              const tech = analyzeTechnical(
+                klineMap[item.code] ?? [],
+                {
+                  currentPrice: item.currentPrice,
+                  open: item.intradayOpen,
+                  high: item.intradayHigh,
+                  low: item.intradayLow,
+                  avgPrice: item.avgPrice,
+                  volumeLots: item.intradayVolumeLots,
+                  tradeValue: item.intradayTradeValue,
+                  inst3dNetLots: effectiveInstLots,
+                  marginChangeLots: item.marginChangeLots,
+                },
+                new Date(),
+                {
+                  marketRegime,
+                  customStopLoss: item.stopLossPrice,
+                }
+              );
 
               const isExpanded = expandedCardCode === item.code;
               const summaryEmoji =
@@ -688,6 +744,16 @@ export function WatchlistTab({
                       >
                         {compactSummary}
                       </span>
+                      {tech && (
+                        <span
+                          title={`綜合風險評分：${tech.risk.score} 分（${tech.risk.gradeLabel}）`}
+                          className={`inline-flex items-center rounded-full border px-1.5 py-0.2 font-mono text-[10px] font-bold tabular-nums ${
+                            TONE_TAG_STYLES[tech.risk.tone]
+                          }`}
+                        >
+                          {tech.risk.gradeEmoji} {tech.risk.score}分
+                        </span>
+                      )}
                       {alerts.map((badge) => {
                         const style =
                           badge.type === 'stopLoss'
@@ -779,6 +845,29 @@ export function WatchlistTab({
                           {tech.candlePattern.label}
                         </span>
                       )}
+
+                      {/* 大盤系統性風向標籤 */}
+                      {tech?.risk.marketRegime && (
+                        <span
+                          className={`rounded-md border px-1.5 py-0.5 font-semibold ${
+                            TONE_TAG_STYLES[tech.risk.marketRegime.tone]
+                          }`}
+                        >
+                          {tech.risk.marketRegime.label}
+                        </span>
+                      )}
+
+                      {/* 高檔爆量滯漲／量價背離預警 */}
+                      {tech?.risk.volumeWarnings.map((warn) => (
+                        <span
+                          key={warn.id}
+                          className={`rounded-md border px-1.5 py-0.5 font-semibold ${
+                            TONE_TAG_STYLES[warn.tone]
+                          }`}
+                        >
+                          ⚠️ {warn.label}
+                        </span>
+                      ))}
 
                       {yoyText && (
                         <span className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono tabular-nums">
@@ -903,6 +992,49 @@ export function WatchlistTab({
                                 {formatPrice(tech.levels.firstResistance)}
                               </strong>
                             </span>
+                          </div>
+
+                          {/* 風險預測與 ATR 波動度／高檔量價預警列 */}
+                          <div className="space-y-0.5 rounded-md border border-slate-800 bg-slate-950/70 px-2 py-1.5 text-[10px] text-slate-300">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span className="font-bold text-slate-100">
+                                風險評分 {tech.risk.gradeEmoji} {tech.risk.score}分（
+                                {tech.risk.gradeLabel}）
+                              </span>
+                              {tech.risk.marketRegime && (
+                                <span
+                                  className={
+                                    tech.risk.marketRegime.tone === 'danger'
+                                      ? 'font-semibold text-rose-300'
+                                      : tech.risk.marketRegime.tone === 'bullish'
+                                        ? 'font-semibold text-emerald-300'
+                                        : 'text-amber-300'
+                                  }
+                                >
+                                  ｜{tech.risk.marketRegime.label}
+                                </span>
+                              )}
+                            </div>
+
+                            {tech.risk.atr && (
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-400">
+                                <span className="font-mono">
+                                  ATR(14) {tech.risk.atr.atrPct}%
+                                </span>
+                                <span>｜倉位：{tech.risk.atr.positionHint}</span>
+                                {tech.risk.atr.warningText && (
+                                  <span className="font-semibold text-amber-300">
+                                    ⚠️ {tech.risk.atr.warningText}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+
+                            {tech.risk.volumeWarnings.map((w) => (
+                              <div key={w.id} className="font-semibold text-rose-300">
+                                ⚠️ {w.label}：{w.detail}
+                              </div>
+                            ))}
                           </div>
                         </div>
                       ) : (

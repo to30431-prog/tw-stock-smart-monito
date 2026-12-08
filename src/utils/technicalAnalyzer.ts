@@ -69,6 +69,48 @@ export interface AutoChecklistResult {
   pauseReasons: string[];
 }
 
+export interface MarketRegimeAnalysis {
+  label: '大盤順風偏多' | '大盤震盪中性' | '大盤逆風警戒';
+  tone: SignalTone;
+  indexClose: number;
+  indexChangePct: number | null;
+  ma5: number | null;
+  ma20: number | null;
+  summary: string;
+}
+
+export interface VolumeWarningItem {
+  id: 'high_vol_stall' | 'price_vol_divergence';
+  label: '高檔爆量滯漲警戒' | '量價背離';
+  tone: SignalTone;
+  detail: string;
+}
+
+export interface AtrVolatilityAnalysis {
+  atr14: number;
+  atrPct: number;
+  stopDistancePct: number;
+  isStopTooTight: boolean;
+  warningText: string | null;
+  positionHint: string;
+}
+
+export interface RiskForecastResult {
+  score: number;
+  gradeLabel: '低風險偏多' | '中性觀察' | '高風險警戒';
+  gradeEmoji: '🟢' | '🟡' | '🔴';
+  tone: SignalTone;
+  marketRegime: MarketRegimeAnalysis | null;
+  volumeWarnings: VolumeWarningItem[];
+  atr: AtrVolatilityAnalysis | null;
+  extraRiskAlerts: string[];
+}
+
+export interface TechnicalAnalysisOptions {
+  marketRegime?: MarketRegimeAnalysis | null;
+  customStopLoss?: number | null;
+}
+
 export interface TechnicalAnalysisResult {
   currentPrice: number;
   pos20d: number;
@@ -92,17 +134,105 @@ export interface TechnicalAnalysisResult {
     actionLine: string;
   };
   checklist: AutoChecklistResult;
+  risk: RiskForecastResult;
 }
 
 function safePositive(v: number | null | undefined): number | null {
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null;
 }
 
-function calcMA(candles: CandlePoint[], period: number): number | null {
-  if (candles.length < period) return null;
-  const slice = candles.slice(-period);
-  const sum = slice.reduce((acc, c) => acc + c.close, 0);
+function calcMA(candles: CandlePoint[], period: number, offsetFromEnd = 0): number | null {
+  const end = candles.length - offsetFromEnd;
+  const start = end - period;
+  if (start < 0 || end <= 0) return null;
+  let sum = 0;
+  for (let i = start; i < end; i += 1) {
+    sum += candles[i].close;
+  }
   return Number((sum / period).toFixed(2));
+}
+
+function calcATR14(candles: CandlePoint[]): number | null {
+  if (candles.length < 3) return null;
+  const period = Math.min(14, candles.length - 1);
+  const startIdx = candles.length - period;
+  let sumTR = 0;
+  for (let i = startIdx; i < candles.length; i += 1) {
+    const cur = candles[i];
+    const prevClose = candles[i - 1].close;
+    const tr = Math.max(
+      cur.high - cur.low,
+      Math.abs(cur.high - prevClose),
+      Math.abs(cur.low - prevClose)
+    );
+    sumTR += tr;
+  }
+  const atr = sumTR / period;
+  return Number.isFinite(atr) && atr > 0 ? Number(atr.toFixed(2)) : null;
+}
+
+/**
+ * 大盤系統性風險濾網（依 IX0001 / ^TWII 日線與當日漲跌幅）
+ */
+export function analyzeMarketRegime(
+  indexCandles: CandlePoint[],
+  indexIntraday?: { currentPrice?: number | null; changePct?: number | null }
+): MarketRegimeAnalysis | null {
+  if (!indexCandles || indexCandles.length < 5) return null;
+
+  const latest = indexCandles[indexCandles.length - 1];
+  const prev = indexCandles.length >= 2 ? indexCandles[indexCandles.length - 2] : null;
+  const indexClose = safePositive(indexIntraday?.currentPrice) ?? latest.close;
+  const ma5 = calcMA(indexCandles, 5, 0);
+  const ma20 = calcMA(indexCandles, 20, 0);
+  const ma20Prev = calcMA(indexCandles, 20, 5);
+
+  const indexChangePct =
+    typeof indexIntraday?.changePct === 'number' && Number.isFinite(indexIntraday.changePct)
+      ? indexIntraday.changePct
+      : prev && prev.close > 0
+        ? Number((((indexClose - prev.close) / prev.close) * 100).toFixed(2))
+        : null;
+
+  const belowFallingMa20 =
+    ma20 !== null && ma20Prev !== null && indexClose < ma20 && ma20 < ma20Prev;
+  const heavyDrop = indexChangePct !== null && indexChangePct <= -1.2;
+
+  if (belowFallingMa20 || heavyDrop) {
+    return {
+      label: '大盤逆風警戒',
+      tone: 'danger',
+      indexClose,
+      indexChangePct,
+      ma5,
+      ma20,
+      summary: heavyDrop
+        ? `加權指數單日跌幅達 ${indexChangePct?.toFixed(2)}%，系統性逆風宜控管部位`
+        : '加權指數跌破月線且月線下彎，大盤結構偏空宜保守操作',
+    };
+  }
+
+  if (ma5 !== null && ma20 !== null && indexClose >= ma5 && indexClose >= ma20) {
+    return {
+      label: '大盤順風偏多',
+      tone: 'bullish',
+      indexClose,
+      indexChangePct,
+      ma5,
+      ma20,
+      summary: '加權指數站穩 5 日線與月線之上，多頭架構有利個股波段表現',
+    };
+  }
+
+  return {
+    label: '大盤震盪中性',
+    tone: 'caution',
+    indexClose,
+    indexChangePct,
+    ma5,
+    ma20,
+    summary: '加權指數處於均線間震盪整理，個股表現分歧宜嚴選低基期支撐',
+  };
 }
 
 function getTaipeiMinutes(now: Date): number {
@@ -261,7 +391,8 @@ function findFirstResistance(recent20: CandlePoint[], currentPrice: number): num
 export function analyzeTechnical(
   candles: CandlePoint[],
   intraday?: IntradayQuoteInput,
-  now: Date = new Date()
+  now: Date = new Date(),
+  options?: TechnicalAnalysisOptions
 ): TechnicalAnalysisResult | null {
   if (!candles || candles.length < 5) return null;
 
@@ -449,7 +580,125 @@ export function analyzeTechnical(
   const passCount = checklistItems.filter((i) => i.passed).length;
   const pauseReasons = checklistItems.filter((i) => !i.passed).map((i) => i.detail);
 
-  // 7. 三段式白話診斷
+  // 7. 風險預測擴充：高檔爆量出貨／量價背離、ATR(14) 波動度、大盤系統性濾網與 0～100 綜合評分
+  const marketRegime = options?.marketRegime ?? null;
+  const volumeWarnings: VolumeWarningItem[] = [];
+
+  const curRange = Math.max(0.0001, curHigh - curLow);
+  const curUpperShadow = Math.max(0, curHigh - Math.max(curOpen, currentPrice));
+  const isHighVolStall =
+    pos20d >= 65 &&
+    avgVol5 > 0 &&
+    curVolShares >= avgVol5 * 2 &&
+    (currentPrice <= curOpen || curUpperShadow / curRange >= 0.45);
+
+  if (isHighVolStall) {
+    volumeWarnings.push({
+      id: 'high_vol_stall',
+      label: '高檔爆量滯漲警戒',
+      tone: 'danger',
+      detail: '高檔爆出 5 日均量 2 倍以上卻收黑或留長上影，慎防主力拉高出貨',
+    });
+  }
+
+  const prevHigh20 =
+    recent20.length > 1
+      ? Math.max(...recent20.slice(0, -1).map((c) => c.high))
+      : high20;
+  const isPriceVolDivergence =
+    curHigh >= prevHigh20 * 0.998 &&
+    avgVol5 > 0 &&
+    curVolShares > 0 &&
+    curVolShares <= avgVol5 * 0.75;
+
+  if (isPriceVolDivergence) {
+    volumeWarnings.push({
+      id: 'price_vol_divergence',
+      label: '量價背離',
+      tone: 'caution',
+      detail: '股價創近 20 日新高但成交量萎縮，追價動能不足宜防拉回',
+    });
+  }
+
+  // 綜合風險評分（0～100，分數越高代表越安全偏多）
+  let rawScore = 58;
+  if (marketRegime) {
+    if (marketRegime.label === '大盤順風偏多') rawScore += 10;
+    else if (marketRegime.label === '大盤逆風警戒') rawScore -= 18;
+  }
+  if (trend.label === '多頭底底高') rawScore += 14;
+  else if (trend.label === '收斂築底整理') rawScore += 4;
+  else if (trend.label === '空頭底底低') rawScore -= 18;
+
+  if (candlePattern.tone === 'bullish') rawScore += 10;
+  else if (candlePattern.tone === 'danger') rawScore -= 18;
+
+  if (intradayVwap.relation === 'above') rawScore += 8;
+  else if (intradayVwap.relation === 'below') rawScore -= 6;
+  else rawScore -= 14;
+
+  if (isOverheated) rawScore -= 12;
+  if (isDryVolume) rawScore += 6;
+  if (isHighVolStall) rawScore -= 15;
+  if (isPriceVolDivergence) rawScore -= 8;
+
+  const score = Math.max(0, Math.min(100, Math.round(rawScore)));
+  const gradeLabel: RiskForecastResult['gradeLabel'] =
+    score >= 70 ? '低風險偏多' : score >= 45 ? '中性觀察' : '高風險警戒';
+  const gradeEmoji: RiskForecastResult['gradeEmoji'] =
+    score >= 70 ? '🟢' : score >= 45 ? '🟡' : '🔴';
+  const riskTone: SignalTone =
+    score >= 70 ? 'bullish' : score >= 45 ? 'caution' : 'danger';
+
+  // ATR(14) 波動度與洗盤防呆
+  const atr14 = calcATR14(candles);
+  let atr: AtrVolatilityAnalysis | null = null;
+  if (atr14 !== null && currentPrice > 0) {
+    const atrPct = Number(((atr14 / currentPrice) * 100).toFixed(2));
+    const customSl = safePositive(options?.customStopLoss);
+    const activeStop =
+      customSl !== null && customSl < currentPrice ? customSl : hardStopLoss;
+    const stopDistancePct = Number(
+      Math.max(0, ((currentPrice - activeStop) / currentPrice) * 100).toFixed(2)
+    );
+    const isStopTooTight = stopDistancePct < atrPct;
+    const positionHint =
+      marketRegime?.label === '大盤逆風警戒' || score < 45
+        ? '逆風控管（減碼或觀望）'
+        : score >= 70
+          ? '順風分批（可按紀律佈局）'
+          : '中性控管（分批低接嚴守停損）';
+
+    atr = {
+      atr14,
+      atrPct,
+      stopDistancePct,
+      isStopTooTight,
+      warningText: isStopTooTight ? '停損區間偏窄，留意洗盤震盪' : null,
+      positionHint,
+    };
+  }
+
+  const extraRiskAlerts: string[] = [];
+  if (marketRegime?.label === '大盤逆風警戒') {
+    extraRiskAlerts.push(`大盤逆風警戒：${marketRegime.summary}`);
+  }
+  if (isHighVolStall) {
+    extraRiskAlerts.push('高檔爆量滯漲警戒：高檔爆量收黑或長上影，慎防主力出貨拉回');
+  }
+
+  const risk: RiskForecastResult = {
+    score,
+    gradeLabel,
+    gradeEmoji,
+    tone: riskTone,
+    marketRegime,
+    volumeWarnings,
+    atr,
+    extraRiskAlerts,
+  };
+
+  // 8. 三段式白話診斷
   const actionParts: string[] = [];
   if (overheatNote) actionParts.push(overheatNote);
   if (dryVolumeNote) actionParts.push(dryVolumeNote);
@@ -495,5 +744,6 @@ export function analyzeTechnical(
       items: checklistItems,
       pauseReasons,
     },
+    risk,
   };
 }
