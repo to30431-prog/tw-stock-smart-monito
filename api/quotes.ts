@@ -21,12 +21,20 @@ interface FugleQuoteResponse {
   symbol?: string;
   exchange?: string;
   market?: string;
+  openPrice?: number;
+  highPrice?: number;
+  lowPrice?: number;
+  avgPrice?: number;
   lastPrice?: number;
   closePrice?: number;
   previousClose?: number;
   referencePrice?: number;
   change?: number;
   changePercent?: number;
+  total?: {
+    tradeVolume?: number;
+    tradeValue?: number;
+  };
   lastTrade?: {
     price?: number;
     size?: number;
@@ -43,6 +51,12 @@ interface FugleQuoteResponse {
 export interface NormalizedFugleQuote {
   code: string;
   price: number | null;
+  open: number | null;
+  high: number | null;
+  low: number | null;
+  avgPrice: number | null;
+  volumeLots: number | null;
+  tradeValue: number | null;
   changePct: number | null;
   change: number | null;
   prevClose: number | null;
@@ -138,6 +152,12 @@ async function fetchSingleFugleQuote(
     return {
       code,
       price: Number(price.toFixed(2)),
+      open: toPositiveNumber(data.openPrice),
+      high: toPositiveNumber(data.highPrice),
+      low: toPositiveNumber(data.lowPrice),
+      avgPrice: toPositiveNumber(data.avgPrice),
+      volumeLots: toPositiveNumber(data.total?.tradeVolume),
+      tradeValue: toPositiveNumber(data.total?.tradeValue),
       changePct,
       change,
       prevClose,

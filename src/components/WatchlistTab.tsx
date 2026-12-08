@@ -36,6 +36,11 @@ import {
   formatSignedPct,
   isIndexCode,
 } from '../utils/stockHelpers';
+import {
+  analyzeTechnical,
+  type SignalTone,
+  type TechnicalAnalysisResult,
+} from '../utils/technicalAnalyzer';
 import { DisciplineChecklist } from './DisciplineChecklist';
 import { StockModal, type StockModalPrefill } from './StockModal';
 import { TradingViewChart, type ChartLiveQuote } from './TradingViewChart';
@@ -85,6 +90,13 @@ const SAFETY_SUMMARY_STYLES: Record<SafetySummaryLevel, string> = {
   green: 'border-emerald-500/50 bg-emerald-500/20 text-emerald-200',
   yellow: 'border-amber-500/45 bg-amber-500/15 text-amber-200',
   red: 'border-rose-500/50 bg-rose-500/20 text-rose-200',
+};
+
+const TONE_TAG_STYLES: Record<SignalTone, string> = {
+  bullish: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200',
+  caution: 'border-amber-500/40 bg-amber-500/15 text-amber-200',
+  danger: 'border-rose-500/45 bg-rose-500/15 text-rose-200',
+  neutral: 'border-slate-700 bg-slate-800/80 text-slate-300',
 };
 
 export function WatchlistTab({
@@ -270,7 +282,7 @@ export function WatchlistTab({
           name: closestItem.name,
         });
       }
-    }, 110);
+    }, 140);
   };
 
   useEffect(() => {
@@ -327,6 +339,21 @@ export function WatchlistTab({
     setModalOpen(true);
   };
 
+  const handleApplySmartSuggestion = (
+    item: WatchlistItem,
+    tech: TechnicalAnalysisResult
+  ) => {
+    setEditingStock({
+      ...item,
+      entryPrice: tech.levels.suggestedEntry,
+      takeProfitPrice: Number((tech.levels.suggestedEntry * 1.12).toFixed(2)),
+      stopLossPrice: tech.levels.hardStopLoss,
+    });
+    setPrefillStock(null);
+    setAutoQueryAdvisor(true);
+    setModalOpen(true);
+  };
+
   const handleDelete = async (item: WatchlistItem) => {
     const label = item.name ? `${item.name} (${item.code})` : item.code;
     if (!window.confirm(`確定要從追蹤清單移除「${label}」嗎？`)) return;
@@ -368,6 +395,26 @@ export function WatchlistTab({
     : selectedStock && isIndexCode(selectedStock.code)
       ? indexLiveQuote
       : null;
+
+  const selectedTechnical = useMemo<TechnicalAnalysisResult | null>(() => {
+    if (!selectedStock) return null;
+    const candles = klineMap[selectedStock.code];
+    if (!candles || candles.length < 5) return null;
+    const item = selectedWatchlistItem;
+    const effectiveInst =
+      item?.inst3dNetLots ?? candidateInstMap.get(selectedStock.code) ?? null;
+    return analyzeTechnical(candles, {
+      currentPrice: item?.currentPrice ?? liveQuote?.price ?? null,
+      open: item?.intradayOpen ?? null,
+      high: item?.intradayHigh ?? null,
+      low: item?.intradayLow ?? null,
+      avgPrice: item?.avgPrice ?? null,
+      volumeLots: item?.intradayVolumeLots ?? null,
+      tradeValue: item?.intradayTradeValue ?? null,
+      inst3dNetLots: effectiveInst,
+      marginChangeLots: item?.marginChangeLots ?? null,
+    });
+  }, [selectedStock, selectedWatchlistItem, klineMap, candidateInstMap, liveQuote]);
 
   return (
     <div className="space-y-2.5">
@@ -446,6 +493,19 @@ export function WatchlistTab({
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
               <span>⚙️ 工具 / 檢查</span>
+              {selectedTechnical && (
+                <span
+                  className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
+                    selectedTechnical.checklist.allPassed
+                      ? 'bg-emerald-500/25 text-emerald-300'
+                      : selectedTechnical.checklist.passCount === 2
+                        ? 'bg-amber-500/25 text-amber-300'
+                        : 'bg-rose-500/25 text-rose-300'
+                  }`}
+                >
+                  {selectedTechnical.checklist.passCount}/3
+                </span>
+              )}
               {toolsOpen ? (
                 <ChevronUp className="h-3.5 w-3.5" />
               ) : (
@@ -516,7 +576,14 @@ export function WatchlistTab({
               </button>
             </div>
 
-            <DisciplineChecklist />
+            <DisciplineChecklist
+              autoChecklist={selectedTechnical?.checklist ?? null}
+              stockLabel={
+                selectedStock
+                  ? `${selectedStock.code} ${selectedStock.name || ''}`.trim()
+                  : undefined
+              }
+            />
           </div>
         )}
       </section>
@@ -550,6 +617,17 @@ export function WatchlistTab({
               const signal = evaluatePassiveEntrySignal(enrichedItem, klineMap[item.code]);
               const fundamental = evaluateFundamentalLight(enrichedItem);
               const safetySummary = evaluateSafetySummary(signal, fundamental);
+              const tech = analyzeTechnical(klineMap[item.code] ?? [], {
+                currentPrice: item.currentPrice,
+                open: item.intradayOpen,
+                high: item.intradayHigh,
+                low: item.intradayLow,
+                avgPrice: item.avgPrice,
+                volumeLots: item.intradayVolumeLots,
+                tradeValue: item.intradayTradeValue,
+                inst3dNetLots: effectiveInstLots,
+                marginChangeLots: item.marginChangeLots,
+              });
 
               const isExpanded = expandedCardCode === item.code;
               const summaryEmoji =
@@ -680,6 +758,28 @@ export function WatchlistTab({
                         {fundamental.badgeText}
                       </span>
 
+                      {/* 趨勢結構標籤 */}
+                      {tech && (
+                        <span
+                          className={`rounded-md border px-1.5 py-0.5 font-semibold ${
+                            TONE_TAG_STYLES[tech.trend.tone]
+                          }`}
+                        >
+                          {tech.trend.label}
+                        </span>
+                      )}
+
+                      {/* 特殊 K 線型態標籤 */}
+                      {tech && tech.candlePattern.id !== 'normal' && (
+                        <span
+                          className={`rounded-md border px-1.5 py-0.5 font-semibold ${
+                            TONE_TAG_STYLES[tech.candlePattern.tone]
+                          }`}
+                        >
+                          {tech.candlePattern.label}
+                        </span>
+                      )}
+
                       {yoyText && (
                         <span className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono tabular-nums">
                           <span className="text-slate-400">YoY </span>
@@ -756,22 +856,63 @@ export function WatchlistTab({
                     </span>
                   </button>
 
-                  {/* 展開後的燈號判斷理由（預設收合） */}
+                  {/* 展開後的「技術／籌碼」三段式白話診斷與智能點位 */}
                   {isExpanded && (
                     <div
                       onClick={(e) => e.stopPropagation()}
-                      className="mt-1.5 space-y-1 rounded-lg border border-slate-700/80 bg-slate-900/90 px-2.5 py-2 text-[11px] leading-relaxed text-slate-200"
+                      className="mt-1.5 space-y-1.5 rounded-lg border border-slate-700/80 bg-slate-900/95 px-2.5 py-2 text-[11px] leading-relaxed text-slate-200"
                     >
-                      <div>
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
                         <span className="font-semibold text-sky-300">
                           {safetySummary.badgeText}
+                          {tech ? `｜防衝動 ${tech.checklist.passCount}/3` : ''}
                         </span>
+
+                        {tech && (
+                          <button
+                            type="button"
+                            onClick={() => handleApplySmartSuggestion(item, tech)}
+                            className="rounded-md bg-sky-500/20 border border-sky-400/50 px-2 py-0.5 text-[10px] font-bold text-sky-200 transition hover:bg-sky-500/30"
+                          >
+                            🎯 帶入觀察價 {formatPrice(tech.levels.suggestedEntry)}
+                          </button>
+                        )}
                       </div>
-                      <div>
-                        <span className="text-slate-400">技術／籌碼：</span>
-                        {signal.reason}
-                      </div>
-                      <div>
+
+                      {tech ? (
+                        <div className="space-y-1">
+                          <div>{tech.diagnosis.dailyLine}</div>
+                          <div>{tech.diagnosis.intradayLine}</div>
+                          <div className="font-medium text-sky-200">{tech.diagnosis.actionLine}</div>
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pt-0.5 font-mono text-[10px] text-slate-300">
+                            <span>
+                              觀察價{' '}
+                              <strong className="text-sky-300">
+                                {formatPrice(tech.levels.suggestedEntry)}
+                              </strong>
+                            </span>
+                            <span>
+                              硬停損{' '}
+                              <strong className="text-rose-300">
+                                {formatPrice(tech.levels.hardStopLoss)}
+                              </strong>
+                            </span>
+                            <span>
+                              壓力區{' '}
+                              <strong className="text-amber-300">
+                                {formatPrice(tech.levels.firstResistance)}
+                              </strong>
+                            </span>
+                          </div>
+                        </div>
+                      ) : (
+                        <div>
+                          <span className="text-slate-400">技術／籌碼：</span>
+                          {signal.reason}
+                        </div>
+                      )}
+
+                      <div className="border-t border-slate-800 pt-1 text-[10px] text-slate-300">
                         <span className="text-slate-400">基本面：</span>
                         {fundamental.reason}
                       </div>

@@ -7,6 +7,13 @@ export interface WatchlistItem {
   currentPrice: number | null;
   change: number | null;
   changePct: number | null;
+  intradayOpen?: number | null;
+  intradayHigh?: number | null;
+  intradayLow?: number | null;
+  avgPrice?: number | null;
+  intradayVolumeLots?: number | null;
+  intradayTradeValue?: number | null;
+  marginChangeLots?: number | null;
   entryPrice: number | null;
   takeProfitPrice: number | null;
   stopLossPrice: number | null;

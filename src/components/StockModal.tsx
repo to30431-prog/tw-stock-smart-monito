@@ -3,6 +3,11 @@ import { Loader2, X } from 'lucide-react';
 import { fetchKlineData } from '../api/klineApi';
 import type { MarketType, UpsertStockPayload, WatchlistItem } from '../types';
 import { analyzeEntrySuggestions, type EntryAdvisorResult } from '../utils/entryAdvisor';
+import {
+  analyzeTechnical,
+  type IntradayQuoteInput,
+  type TechnicalAnalysisResult,
+} from '../utils/technicalAnalyzer';
 import { normalizeStockCode, roundTwStockPrice } from '../utils/stockHelpers';
 import { EntryAdvisorPanel } from './EntryAdvisorPanel';
 
@@ -11,6 +16,7 @@ export interface StockModalPrefill {
   code: string;
   name?: string;
   currentPrice?: number | null;
+  entryPrice?: number | null;
   stopLossPrice?: number | null;
   note?: string;
 }
@@ -50,6 +56,7 @@ export function StockModal({
   const [advisorLoading, setAdvisorLoading] = useState(false);
   const [advisorError, setAdvisorError] = useState<string | null>(null);
   const [advisorResult, setAdvisorResult] = useState<EntryAdvisorResult | null>(null);
+  const [technicalResult, setTechnicalResult] = useState<TechnicalAnalysisResult | null>(null);
   const [fallbackPrice, setFallbackPrice] = useState<number | null>(null);
 
   // 追蹤停利／停損是否仍可隨進場價輸入自動更新（使用者手動修改後即不覆蓋）
@@ -57,7 +64,12 @@ export function StockModal({
   const autoSyncSlRef = useRef(true);
 
   const runEntryAdvisor = useCallback(
-    async (targetCode: string, targetMarket: MarketType, knownPrice?: number | null) => {
+    async (
+      targetCode: string,
+      targetMarket: MarketType,
+      knownPrice?: number | null,
+      intradayInput?: IntradayQuoteInput
+    ) => {
       const padded = normalizeStockCode(targetCode);
       if (!padded) {
         setError('請先輸入股票代號（例如 0050、2330），再查詢建議入場價。');
@@ -70,6 +82,7 @@ export function StockModal({
       setAdvisorLoading(true);
       setAdvisorError(null);
       setAdvisorResult(null);
+      setTechnicalResult(null);
       if (knownPrice && knownPrice > 0) {
         setFallbackPrice(knownPrice);
       }
@@ -80,6 +93,11 @@ export function StockModal({
           setFallbackPrice(res.regularMarketPrice);
         }
         const analyzed = analyzeEntrySuggestions(res.candles);
+        const tech = analyzeTechnical(res.candles, {
+          currentPrice: knownPrice ?? res.regularMarketPrice,
+          ...intradayInput,
+        });
+        setTechnicalResult(tech);
         if (!analyzed) {
           setAdvisorError(`「${padded}」歷史日線不足 20 個交易日，無法完整運算均線位階。`);
         } else {
@@ -122,15 +140,32 @@ export function StockModal({
       autoSyncSlRef.current = editingStock.stopLossPrice === null;
 
       if (autoQueryAdvisor && padded) {
-        void runEntryAdvisor(padded, editingStock.market, editingStock.currentPrice);
+        void runEntryAdvisor(padded, editingStock.market, editingStock.currentPrice, {
+          open: editingStock.intradayOpen,
+          high: editingStock.intradayHigh,
+          low: editingStock.intradayLow,
+          avgPrice: editingStock.avgPrice,
+          volumeLots: editingStock.intradayVolumeLots,
+          tradeValue: editingStock.intradayTradeValue,
+          inst3dNetLots: editingStock.inst3dNetLots,
+          marginChangeLots: editingStock.marginChangeLots,
+        });
       }
     } else if (prefillStock) {
       const padded = normalizeStockCode(prefillStock.code);
       setMarket(prefillStock.market);
       setCode(padded);
       setName(prefillStock.name ?? '');
-      setEntryPrice('');
-      setTakeProfitPrice('');
+      const initEntry =
+        prefillStock.entryPrice !== null && prefillStock.entryPrice !== undefined
+          ? String(prefillStock.entryPrice)
+          : '';
+      setEntryPrice(initEntry);
+      setTakeProfitPrice(
+        initEntry
+          ? String(roundTwStockPrice(Number(initEntry) * DEFAULT_TP_MULTIPLIER))
+          : ''
+      );
       setStopLossPrice(
         prefillStock.stopLossPrice !== null && prefillStock.stopLossPrice !== undefined
           ? String(prefillStock.stopLossPrice)
@@ -138,8 +173,9 @@ export function StockModal({
       );
       setNote(prefillStock.note ?? '');
       setFallbackPrice(prefillStock.currentPrice ?? null);
-      autoSyncTpRef.current = true;
-      autoSyncSlRef.current = true;
+      autoSyncTpRef.current = !initEntry;
+      autoSyncSlRef.current =
+        prefillStock.stopLossPrice === null || prefillStock.stopLossPrice === undefined;
 
       if (autoQueryAdvisor && padded) {
         void runEntryAdvisor(padded, prefillStock.market, prefillStock.currentPrice ?? null);
@@ -192,6 +228,15 @@ export function StockModal({
     const str = String(price);
     setEntryPrice(str);
     applyAutoCalc(str, true);
+  };
+
+  const handleApplySmartLevels = (entry: number, hardStop: number) => {
+    const entryStr = String(entry);
+    setEntryPrice(entryStr);
+    setTakeProfitPrice(String(roundTwStockPrice(entry * DEFAULT_TP_MULTIPLIER)));
+    setStopLossPrice(String(hardStop));
+    autoSyncTpRef.current = true;
+    autoSyncSlRef.current = false;
   };
 
   const handleQuickCalcClick = () => {
@@ -395,11 +440,13 @@ export function StockModal({
                 loading={advisorLoading}
                 error={advisorError}
                 result={advisorResult}
+                technical={technicalResult}
                 selectedPrice={Number.isFinite(entryNum) && entryNum > 0 ? entryNum : null}
                 fallbackCurrentPrice={
                   fallbackPrice ?? (Number.isFinite(entryNum) && entryNum > 0 ? entryNum : null)
                 }
                 onSelectPrice={handleSelectSuggestedEntry}
+                onApplySmartLevels={handleApplySmartLevels}
               />
             )}
 

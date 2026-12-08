@@ -4,6 +4,12 @@ import { normalizeStockCode } from '../utils/stockHelpers';
 export interface FugleQuoteEntry {
   code: string;
   price: number | null;
+  open?: number | null;
+  high?: number | null;
+  low?: number | null;
+  avgPrice?: number | null;
+  volumeLots?: number | null;
+  tradeValue?: number | null;
   changePct: number | null;
   change: number | null;
   prevClose: number | null;
@@ -71,6 +77,12 @@ export async function fetchAndMergeFugleQuotes(
       return {
         ...item,
         currentPrice: q.price,
+        intradayOpen: q.open ?? item.intradayOpen ?? null,
+        intradayHigh: q.high ?? item.intradayHigh ?? null,
+        intradayLow: q.low ?? item.intradayLow ?? null,
+        avgPrice: q.avgPrice ?? item.avgPrice ?? null,
+        intradayVolumeLots: q.volumeLots ?? item.intradayVolumeLots ?? null,
+        intradayTradeValue: q.tradeValue ?? item.intradayTradeValue ?? null,
         change: q.change ?? item.change,
         changePct: q.changePct ?? item.changePct,
       };

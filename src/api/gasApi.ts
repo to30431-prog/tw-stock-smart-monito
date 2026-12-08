@@ -69,6 +69,7 @@ function normalizeWatchlistItem(raw: Record<string, unknown>): WatchlistItem {
     stopLossPrice: toNullableNumber(raw.stopLossPrice),
     invalidationPrice: toNullableNumber(raw.invalidationPrice),
     inst3dNetLots,
+    marginChangeLots: toNullableNumber(raw.marginChangeLots ?? raw.marginNetLots ?? raw.marginDiff),
     instSummary: String(raw.instSummary ?? '').trim(),
     volumePriceTag: String(raw.volumePriceTag ?? '').trim(),
     fundamentalLight: String(raw.fundamentalLight ?? '').trim(),

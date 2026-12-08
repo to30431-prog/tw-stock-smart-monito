@@ -1,29 +1,34 @@
-import { AlertCircle, Calculator, Check, Loader2 } from 'lucide-react';
+import { AlertCircle, Calculator, Check, Loader2, Sparkles } from 'lucide-react';
 import type { EntryAdvisorResult } from '../utils/entryAdvisor';
+import type { TechnicalAnalysisResult } from '../utils/technicalAnalyzer';
 import { formatPrice, roundTwStockPrice } from '../utils/stockHelpers';
 
 interface EntryAdvisorPanelProps {
   loading: boolean;
   error: string | null;
   result: EntryAdvisorResult | null;
+  technical?: TechnicalAnalysisResult | null;
   selectedPrice: number | null;
   fallbackCurrentPrice?: number | null;
   onSelectPrice: (price: number) => void;
+  onApplySmartLevels?: (entryPrice: number, stopLossPrice: number) => void;
 }
 
 export function EntryAdvisorPanel({
   loading,
   error,
   result,
+  technical = null,
   selectedPrice,
   fallbackCurrentPrice,
   onSelectPrice,
+  onApplySmartLevels,
 }: EntryAdvisorPanelProps) {
   if (loading) {
     return (
       <div className="flex items-center justify-center gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3.5 py-4 text-xs font-medium text-sky-200">
         <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
-        <span>正在抓取近 6 個月日 K 線並運算均線與支撐位階...</span>
+        <span>正在抓取近 6 個月日 K 線並運算均線、VWAP 與支撐位階...</span>
       </div>
     );
   }
@@ -65,6 +70,66 @@ export function EntryAdvisorPanel({
 
   return (
     <div className="space-y-2.5 rounded-xl border border-sky-500/30 bg-[#0b1324] p-3">
+      {/* 智能技術分析點位與三段診斷 */}
+      {technical && (
+        <div className="space-y-2 rounded-xl border border-indigo-500/35 bg-indigo-500/10 p-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold text-indigo-200">
+              <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+              <span>智能決策點位（防衝動 {technical.checklist.passCount}/3 綠燈）</span>
+            </div>
+
+            {onApplySmartLevels && (
+              <button
+                type="button"
+                onClick={() =>
+                  onApplySmartLevels(
+                    technical.levels.suggestedEntry,
+                    technical.levels.hardStopLoss
+                  )
+                }
+                className="rounded-lg bg-sky-500 px-2.5 py-1 text-[11px] font-bold text-slate-950 transition hover:bg-sky-400 active:scale-[0.98]"
+              >
+                一鍵帶入觀察價＋硬停損
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] sm:grid-cols-4">
+            <div className="rounded-lg bg-slate-900/70 px-2 py-1">
+              <div className="text-[10px] text-sky-300">建議觀察價</div>
+              <div className="font-bold text-white tabular-nums">
+                {formatPrice(technical.levels.suggestedEntry)}
+              </div>
+            </div>
+            <div className="rounded-lg bg-slate-900/70 px-2 py-1">
+              <div className="text-[10px] text-rose-300">硬停損 (×0.985)</div>
+              <div className="font-bold text-rose-200 tabular-nums">
+                {formatPrice(technical.levels.hardStopLoss)}
+              </div>
+            </div>
+            <div className="rounded-lg bg-slate-900/70 px-2 py-1">
+              <div className="text-[10px] text-slate-400">防守支撐</div>
+              <div className="font-bold text-slate-200 tabular-nums">
+                {formatPrice(technical.levels.defenseSupport)}
+              </div>
+            </div>
+            <div className="rounded-lg bg-slate-900/70 px-2 py-1">
+              <div className="text-[10px] text-amber-300">第一壓力區</div>
+              <div className="font-bold text-amber-200 tabular-nums">
+                {formatPrice(technical.levels.firstResistance)}
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-0.5 text-[11px] leading-snug text-slate-300">
+            <p>{technical.diagnosis.dailyLine}</p>
+            <p>{technical.diagnosis.intradayLine}</p>
+            <p className="font-medium text-sky-200">{technical.diagnosis.actionLine}</p>
+          </div>
+        </div>
+      )}
+
       {/* 技術指標摘要列 */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-800/80 pb-2 text-[11px]">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-slate-300 tabular-nums">
@@ -81,7 +146,7 @@ export function EntryAdvisorPanel({
             <span className="text-purple-300">MA60 {formatPrice(result.ma60)}</span>
           )}
         </div>
-        <span className="text-[10px] text-slate-500">點擊卡片即可套用並試算停利/停損</span>
+        <span className="text-[10px] text-slate-500">或點擊下方波段方案套用</span>
       </div>
 
       {/* 三方案建議卡片 */}
