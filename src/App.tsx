@@ -3,6 +3,7 @@ import {
   Activity,
   AlertCircle,
   CheckCircle2,
+  Crosshair,
   LineChart,
   Loader2,
   RefreshCw,
@@ -21,6 +22,7 @@ import {
   upsertStock,
 } from './api/gasApi';
 import { CandidatesTab } from './components/CandidatesTab';
+import { DayTradeSniperTab } from './components/DayTradeSniperTab';
 import { SettingsTab } from './components/SettingsTab';
 import { WatchlistTab } from './components/WatchlistTab';
 import {
@@ -45,6 +47,7 @@ interface ToastMessage {
 
 const NAV_ITEMS: { key: TabKey; label: string; shortLabel: string; icon: typeof LineChart }[] = [
   { key: 'watchlist', label: '我的追蹤與圖表', shortLabel: '自選看盤', icon: LineChart },
+  { key: 'daytrade', label: '🎯 當沖狙擊 09:05', shortLabel: '當沖狙擊', icon: Crosshair },
   { key: 'candidates', label: '低基期潛力股', shortLabel: '潛力名單', icon: Sparkles },
   { key: 'settings', label: '篩選與通知設定', shortLabel: '參數設定', icon: Settings },
 ];
@@ -480,6 +483,36 @@ export default function App() {
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin text-sky-400' : ''}`} />
           </button>
         </div>
+
+        {/* 手機版頂部快速切換條（原本監控 ↔ 🎯 當沖狙擊 09:05） */}
+        <div className="mx-auto max-w-6xl border-t border-slate-800/70 px-4 py-2 md:hidden">
+          <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-800 bg-[#0d1321] p-1">
+            <button
+              type="button"
+              onClick={() => setActiveTab('watchlist')}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                activeTab !== 'daytrade'
+                  ? 'bg-sky-500 text-slate-950 shadow-sm'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <LineChart className="h-3.5 w-3.5" />
+              <span>自選波段監控</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('daytrade')}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                activeTab === 'daytrade'
+                  ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Crosshair className="h-3.5 w-3.5" />
+              <span>🎯 當沖狙擊 09:05</span>
+            </button>
+          </div>
+        </div>
       </header>
 
       {/* Toast 通知 */}
@@ -520,7 +553,9 @@ export default function App() {
           </div>
         )}
 
-        {loading ? (
+        {activeTab === 'daytrade' ? (
+          <DayTradeSniperTab />
+        ) : loading ? (
           <div className="flex flex-col items-center justify-center py-24 text-slate-400">
             <Loader2 className="mb-3 h-8 w-8 animate-spin text-sky-400" />
             <p className="text-sm font-medium">正在同步台股追蹤清單與潛力股資料...</p>
@@ -564,7 +599,7 @@ export default function App() {
 
       {/* 手機版底部固定導覽列（單手操作友善） */}
       <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-800/90 bg-[#0b1120]/95 backdrop-blur-md pb-safe md:hidden">
-        <div className="grid grid-cols-3">
+        <div className="grid grid-cols-4">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.key;

@@ -78,4 +78,4 @@ export interface SelectedChartStock {
   name: string;
 }
 
-export type TabKey = 'watchlist' | 'candidates' | 'settings';
+export type TabKey = 'watchlist' | 'candidates' | 'daytrade' | 'settings';
