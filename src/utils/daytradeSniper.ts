@@ -2,24 +2,40 @@ import type { FugleQuoteEntry } from '../api/fugleApi';
 import type { MarketType } from '../types';
 import { normalizeStockCode, roundTwStockPrice } from './stockHelpers';
 
-export const DEFAULT_SNIPER_GAS_URL =
-  'https://script.google.com/macros/s/AKfycbzReGAPKzp84dIrMKyo3LbiCil7r5za5BnEl6ZbaIzxtkimj5qjsuVgwzCb1lm-e-Nkdw/exec';
+export const PREMARKET_SCAN_ENDPOINT = '/api/premarket-scan';
 
 export const DEFAULT_FEE_DISCOUNT = 0.28; // 2.8 折 (0.1425% * 0.28)
+export const DEFAULT_MAX_PRICE = 200; // 單張股價上限（元），0 = 不限
+export const DEFAULT_MAX_LOSS_PER_TRADE_NTD = 3000; // 單筆最大可承受虧損（元）
+export const DEFAULT_MAX_STOPLOSS_DIST_PCT = 2.0; // 最大停損距離上限（%）
+export const DEFAULT_MIN_EARLY_VOL_RATIO_PCT = 8.0; // 09:05 早盤爆量門檻（佔昨量 %）
+
 export const STANDARD_FEE_RATE = 0.001425;
 export const DAYTRADE_TAX_RATE = 0.0015; // 當沖證交稅減半 0.15%
 
-export const STORAGE_KEY_SNIPER_SETTINGS = 'tw_stock_daytrade_sniper_settings_v1';
+export const STORAGE_KEY_SNIPER_SETTINGS = 'tw_stock_daytrade_sniper_settings_v3';
 export const STORAGE_KEY_SNIPER_DISCIPLINE = 'tw_stock_daytrade_sniper_discipline_v1';
 
 export interface SniperSettings {
-  gasUrl: string;
   feeDiscount: number;
+  maxPrice: number; // 0 代表不限
+  maxLossPerTradeNtd: number;
+  maxStopLossDistPct: number;
+  minEarlyVolRatioPct: number;
 }
+
+export const DEFAULT_SNIPER_SETTINGS: SniperSettings = {
+  feeDiscount: DEFAULT_FEE_DISCOUNT,
+  maxPrice: DEFAULT_MAX_PRICE,
+  maxLossPerTradeNtd: DEFAULT_MAX_LOSS_PER_TRADE_NTD,
+  maxStopLossDistPct: DEFAULT_MAX_STOPLOSS_DIST_PCT,
+  minEarlyVolRatioPct: DEFAULT_MIN_EARLY_VOL_RATIO_PCT,
+};
 
 export interface PreMarketCandidate {
   rank: number;
   market: MarketType;
+  marketLabel: '上市' | '上櫃';
   code: string;
   name: string;
   preScore: number;
@@ -28,12 +44,15 @@ export interface PreMarketCandidate {
   prevLow: number;
   dayChangePct: number;
   amountBillion: number;
-  volRatio: number;
+  prevVolumeLots: number;
 }
 
-export interface PreMarketGasResponse {
+export interface PreMarketScanResponse {
   status: string;
+  scanDate: string;
   scanTime: string;
+  maxPrice: number;
+  totalQualified: number;
   data: PreMarketCandidate[];
 }
 
@@ -50,6 +69,17 @@ export interface SniperIntradayQuote {
   prevClose: number | null;
 }
 
+export type MarketClimateStatus = 'tailwind' | 'choppy' | 'headwind';
+
+export interface MarketClimateInfo {
+  symbol: 'IX0001' | '0050';
+  symbolLabel: string;
+  price: number | null;
+  changePct: number;
+  status: MarketClimateStatus;
+  label: string;
+}
+
 export type SniperScenarioId = 'A' | 'B';
 
 export interface SniperRiskCalc {
@@ -59,6 +89,7 @@ export interface SniperRiskCalc {
   riskPerShare: number;
   rewardPerShare: number;
   riskRewardRatio: number;
+  stopLossDistPct: number;
   buyFeeNtd: number;
   sellFeeNtd: number;
   taxNtd: number;
@@ -74,6 +105,15 @@ export type SniperVerdictStatus =
   | 'eliminated'
   | 'waiting_quote';
 
+export type BiasRadarLevel = 'ideal' | 'slight_high' | 'chasing_warning';
+
+export interface BiasRadarInfo {
+  biasPct: number;
+  level: BiasRadarLevel;
+  label: string;
+  entryRange: { low: number; high: number };
+}
+
 export interface EvaluatedSniperCandidate {
   candidate: PreMarketCandidate;
   quote: SniperIntradayQuote | null;
@@ -81,6 +121,9 @@ export interface EvaluatedSniperCandidate {
   badgeText: string;
   reason: string;
   biasPct: number | null;
+  biasRadar: BiasRadarInfo | null;
+  earlyVolRatioPct: number | null;
+  stopLossDistPct: number | null;
   scenarioId: SniperScenarioId | null;
   scenarioName: string | null;
   bonusScore: number;
@@ -95,7 +138,12 @@ export interface SniperDecisionResult {
   hasQuotes: boolean;
 }
 
-export type TacticalPhaseId = 'pre_market' | 'turbulence' | 'golden' | 'locked';
+export type TacticalPhaseId =
+  | 'pre_market'
+  | 'turbulence'
+  | 'radar_watch'
+  | 'golden'
+  | 'locked';
 
 export interface TacticalClockState {
   phase: TacticalPhaseId;
@@ -120,12 +168,52 @@ function toFiniteNumber(val: unknown, fallback = 0): number {
   return Number.isFinite(num) ? num : fallback;
 }
 
-function normalizeMarket(raw: unknown): MarketType {
+function normalizeMarket(raw: unknown): { market: MarketType; marketLabel: '上市' | '上櫃' } {
   const text = String(raw ?? '').trim().toUpperCase();
   if (text === 'OTC' || text === 'TPEX' || text === 'TWO' || text === '上櫃') {
-    return 'OTC';
+    return { market: 'OTC', marketLabel: '上櫃' };
   }
-  return 'TSE';
+  return { market: 'TSE', marketLabel: '上市' };
+}
+
+export function classifyMarketClimate(
+  symbol: 'IX0001' | '0050',
+  price: number | null,
+  changePct: number
+): MarketClimateInfo {
+  const symbolLabel = symbol === 'IX0001' ? '加權指數 (IX0001)' : '元大台灣50 (0050 代理)';
+  const roundedPct = Number(changePct.toFixed(2));
+
+  if (roundedPct >= -0.3) {
+    return {
+      symbol,
+      symbolLabel,
+      price,
+      changePct: roundedPct,
+      status: 'tailwind',
+      label: '大盤順風・正常執行',
+    };
+  }
+
+  if (roundedPct > -0.8) {
+    return {
+      symbol,
+      symbolLabel,
+      price,
+      changePct: roundedPct,
+      status: 'choppy',
+      label: '大盤偏弱・嚴守停損',
+    };
+  }
+
+  return {
+    symbol,
+    symbolLabel,
+    price,
+    changePct: roundedPct,
+    status: 'headwind',
+    label: '大盤重挫逆風・強烈建議空手觀望',
+  };
 }
 
 export function getTaipeiDateKey(now: Date = new Date()): string {
@@ -140,6 +228,24 @@ export function getTaipeiDateKey(now: Date = new Date()): string {
   const month = parts.find((p) => p.type === 'month')?.value ?? '01';
   const day = parts.find((p) => p.type === 'day')?.value ?? '01';
   return `${year}-${month}-${day}`;
+}
+
+export function isAfter1015Taipei(now: Date = new Date()): boolean {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Taipei',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+
+  const rawHour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
+  const hour = rawHour === 24 ? 0 : rawHour;
+  const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+  const second = Number(parts.find((p) => p.type === 'second')?.value ?? '0');
+
+  const totalSec = hour * 3600 + minute * 60 + second;
+  return totalSec > 10 * 3600 + 15 * 60;
 }
 
 export function getTacticalClockState(now: Date = new Date()): TacticalClockState {
@@ -164,6 +270,7 @@ export function getTacticalClockState(now: Date = new Date()): TacticalClockStat
   const t0830 = 8 * 3600 + 30 * 60;
   const t0900 = 9 * 3600;
   const t0905 = 9 * 3600 + 5 * 60;
+  const t0910 = 9 * 3600 + 10 * 60;
   const t1015 = 10 * 3600 + 15 * 60;
 
   if (totalSec >= t0830 && totalSec < t0900) {
@@ -172,7 +279,7 @@ export function getTacticalClockState(now: Date = new Date()): TacticalClockStat
       taipeiTimeText,
       taipeiDateKey,
       title: '盤前準備｜等待開盤',
-      subtitle: '確認盤前 Top 3 名單與昨日高低點，09:00 開盤後過濾前 5 分鐘亂流',
+      subtitle: '確認盤前 Top 5 名單與昨日高低點，09:00 開盤後過濾前 5 分鐘亂流',
       countdownSeconds: t0900 - totalSec,
       countdownText: formatCountdown(t0900 - totalSec),
     };
@@ -184,20 +291,33 @@ export function getTacticalClockState(now: Date = new Date()): TacticalClockStat
       phase: 'turbulence',
       taipeiTimeText,
       taipeiDateKey,
-      title: '早盤亂流過濾中｜09:05 鎖定訊號',
-      subtitle: '開盤前 5 分鐘多空洗盤劇烈，嚴禁提早追單，靜待 09:05 均價成形',
+      title: '早盤亂流過濾中｜09:05 雷達點名',
+      subtitle: '09:00–09:04 開盤多空洗盤劇烈，隱藏進場卡、嚴禁提早追單',
       countdownSeconds: remaining,
       countdownText: formatCountdown(remaining),
     };
   }
 
-  if (totalSec >= t0905 && totalSec <= t1015) {
+  if (totalSec >= t0905 && totalSec < t0910) {
+    const remaining = t0910 - totalSec;
+    return {
+      phase: 'radar_watch',
+      taipeiTimeText,
+      taipeiDateKey,
+      title: '雷達鎖定觀察期（09:10 解鎖）',
+      subtitle: '09:05 雷達點名完成，先記住日內均價（VWAP）與早盤高點，靜待 09:10 解鎖進場',
+      countdownSeconds: remaining,
+      countdownText: formatCountdown(remaining),
+    };
+  }
+
+  if (totalSec >= t0910 && totalSec <= t1015) {
     return {
       phase: 'golden',
       taipeiTimeText,
       taipeiDateKey,
-      title: '黃金出手時段',
-      subtitle: '09:05–10:15 嚴格執行單一鎖定與硬性停損，達標出手、未達標空手',
+      title: '黃金進場窗',
+      subtitle: '09:10–10:15 正式解鎖進場訊號，嚴格遵守乖離雷達與硬性停損',
       countdownSeconds: t1015 - totalSec,
       countdownText: formatCountdown(t1015 - totalSec),
     };
@@ -223,18 +343,13 @@ function formatCountdown(seconds: number): string {
 
 export function loadSniperSettings(): SniperSettings {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY_SNIPER_SETTINGS);
+    const raw =
+      window.localStorage.getItem(STORAGE_KEY_SNIPER_SETTINGS) ||
+      window.localStorage.getItem('tw_stock_daytrade_sniper_settings_v2');
     if (!raw) {
-      return {
-        gasUrl: DEFAULT_SNIPER_GAS_URL,
-        feeDiscount: DEFAULT_FEE_DISCOUNT,
-      };
+      return { ...DEFAULT_SNIPER_SETTINGS };
     }
     const parsed = JSON.parse(raw) as Partial<SniperSettings>;
-    const gasUrl =
-      typeof parsed.gasUrl === 'string' && parsed.gasUrl.trim()
-        ? parsed.gasUrl.trim()
-        : DEFAULT_SNIPER_GAS_URL;
     const feeDiscount =
       typeof parsed.feeDiscount === 'number' &&
       Number.isFinite(parsed.feeDiscount) &&
@@ -242,12 +357,40 @@ export function loadSniperSettings(): SniperSettings {
       parsed.feeDiscount <= 1
         ? parsed.feeDiscount
         : DEFAULT_FEE_DISCOUNT;
-    return { gasUrl, feeDiscount };
-  } catch {
+    const maxPrice =
+      typeof parsed.maxPrice === 'number' &&
+      Number.isFinite(parsed.maxPrice) &&
+      parsed.maxPrice >= 0
+        ? Math.round(parsed.maxPrice)
+        : DEFAULT_MAX_PRICE;
+    const maxLossPerTradeNtd =
+      typeof parsed.maxLossPerTradeNtd === 'number' &&
+      Number.isFinite(parsed.maxLossPerTradeNtd) &&
+      parsed.maxLossPerTradeNtd > 0
+        ? Math.round(parsed.maxLossPerTradeNtd)
+        : DEFAULT_MAX_LOSS_PER_TRADE_NTD;
+    const maxStopLossDistPct =
+      typeof parsed.maxStopLossDistPct === 'number' &&
+      Number.isFinite(parsed.maxStopLossDistPct) &&
+      parsed.maxStopLossDistPct > 0
+        ? Number(parsed.maxStopLossDistPct.toFixed(2))
+        : DEFAULT_MAX_STOPLOSS_DIST_PCT;
+    const minEarlyVolRatioPct =
+      typeof parsed.minEarlyVolRatioPct === 'number' &&
+      Number.isFinite(parsed.minEarlyVolRatioPct) &&
+      parsed.minEarlyVolRatioPct >= 0
+        ? Number(parsed.minEarlyVolRatioPct.toFixed(1))
+        : DEFAULT_MIN_EARLY_VOL_RATIO_PCT;
+
     return {
-      gasUrl: DEFAULT_SNIPER_GAS_URL,
-      feeDiscount: DEFAULT_FEE_DISCOUNT,
+      feeDiscount,
+      maxPrice,
+      maxLossPerTradeNtd,
+      maxStopLossDistPct,
+      minEarlyVolRatioPct,
     };
+  } catch {
+    return { ...DEFAULT_SNIPER_SETTINGS };
   }
 }
 
@@ -298,61 +441,72 @@ export function saveDisciplineState(state: DisciplineState): void {
   }
 }
 
-export async function fetchPreMarketTop3(
-  gasUrl: string,
-  timeoutMs = 12000
-): Promise<PreMarketGasResponse> {
-  const trimmed = gasUrl.trim();
-  if (!trimmed) {
-    throw new Error('請先設定盤前 Top 3 GAS API 網址');
-  }
-
-  const sep = trimmed.includes('?') ? '&' : '?';
-  const requestUrl = `${trimmed}${sep}t=${Date.now()}`;
-
+/**
+ * 呼叫專案內建 Vercel Serverless API (/api/premarket-scan) 取得盤前 Top 5 候選名單
+ */
+export async function fetchPreMarketTop5(
+  maxPrice: number = DEFAULT_MAX_PRICE,
+  timeoutMs = 15000
+): Promise<PreMarketScanResponse> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
 
+  const safeMaxPrice = Number.isFinite(maxPrice) && maxPrice >= 0 ? Math.round(maxPrice) : DEFAULT_MAX_PRICE;
+
   try {
-    const res = await fetch(requestUrl, {
-      method: 'GET',
-      cache: 'no-store',
-      signal: controller.signal,
-    });
+    const res = await fetch(
+      `${PREMARKET_SCAN_ENDPOINT}?maxPrice=${encodeURIComponent(String(safeMaxPrice))}&_t=${Date.now()}`,
+      {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller.signal,
+      }
+    );
 
     if (!res.ok) {
-      throw new Error(`GAS 回應異常 (HTTP ${res.status})`);
+      throw new Error(`盤前掃描 API 異常 (HTTP ${res.status})`);
     }
 
     const raw = (await res.json()) as {
       status?: string;
+      scanDate?: string;
       scanTime?: string;
+      maxPrice?: number;
+      totalQualified?: number;
       data?: Array<Record<string, unknown>>;
       message?: string;
     };
 
-    if (!raw || (raw.status && raw.status !== 'ok')) {
-      throw new Error(raw?.message || 'GAS 回傳狀態非 ok');
+    if (!raw || raw.status !== 'ok') {
+      throw new Error(raw?.message || '盤前掃描回傳狀態異常');
     }
 
     const rows = Array.isArray(raw.data) ? raw.data : [];
-    const normalized: PreMarketCandidate[] = rows.slice(0, 3).map((item, idx) => ({
-      rank: Math.max(1, Math.floor(toFiniteNumber(item.rank, idx + 1))),
-      market: normalizeMarket(item.market),
-      code: normalizeStockCode(item.code),
-      name: String(item.name ?? '').trim() || normalizeStockCode(item.code),
-      preScore: toFiniteNumber(item.preScore, 0),
-      prevClose: toFiniteNumber(item.prevClose, 0),
-      prevHigh: toFiniteNumber(item.prevHigh, 0),
-      prevLow: toFiniteNumber(item.prevLow, 0),
-      dayChangePct: toFiniteNumber(item.dayChangePct, 0),
-      amountBillion: toFiniteNumber(item.amountBillion, 0),
-      volRatio: toFiniteNumber(item.volRatio, 0),
-    }));
+    const normalized: PreMarketCandidate[] = rows.slice(0, 5).map((item, idx) => {
+      const { market, marketLabel } = normalizeMarket(item.market);
+      const code = normalizeStockCode(item.code);
+      return {
+        rank: Math.max(1, Math.floor(toFiniteNumber(item.rank, idx + 1))),
+        market,
+        marketLabel,
+        code,
+        name: String(item.name ?? '').trim() || code,
+        preScore: toFiniteNumber(item.preScore, 0),
+        prevClose: toFiniteNumber(item.prevClose, 0),
+        prevHigh: toFiniteNumber(item.prevHigh, 0),
+        prevLow: toFiniteNumber(item.prevLow, 0),
+        dayChangePct: toFiniteNumber(item.dayChangePct, 0),
+        amountBillion: toFiniteNumber(item.amountBillion, 0),
+        prevVolumeLots: Math.max(0, Math.round(toFiniteNumber(item.prevVolumeLots, 0))),
+      };
+    });
 
     return {
-      status: raw.status || 'ok',
+      status: raw.status,
+      scanDate: String(raw.scanDate ?? ''),
       scanTime: String(raw.scanTime ?? ''),
+      maxPrice: Math.max(0, Math.round(toFiniteNumber(raw.maxPrice, safeMaxPrice))),
+      totalQualified: Math.max(0, Math.floor(toFiniteNumber(raw.totalQualified, normalized.length))),
       data: normalized,
     };
   } finally {
@@ -360,15 +514,117 @@ export async function fetchPreMarketTop3(
   }
 }
 
+const MARKET_CLIMATE_CACHE_TTL_MS = 60_000;
+
+let marketClimateMemoryCache: {
+  configured: boolean;
+  climate: MarketClimateInfo | null;
+  fetchedAt: number;
+} | null = null;
+
+/**
+ * 獨立節流抓取大盤氣候（IX0001，無資料則備援 0050）：
+ * 60 秒內直接回傳記憶體快取，不跟著 10 秒個股輪詢重複消耗 Fugle API 額度
+ */
+export async function fetchMarketClimateThrottled(
+  force = false,
+  timeoutMs = 8000
+): Promise<{ configured: boolean; marketClimate: MarketClimateInfo | null; fromCache: boolean }> {
+  const now = Date.now();
+  if (
+    !force &&
+    marketClimateMemoryCache &&
+    now - marketClimateMemoryCache.fetchedAt < MARKET_CLIMATE_CACHE_TTL_MS
+  ) {
+    return {
+      configured: marketClimateMemoryCache.configured,
+      marketClimate: marketClimateMemoryCache.climate,
+      fromCache: true,
+    };
+  }
+
+  const fetchSymbolQuote = async (
+    symbolParam: string
+  ): Promise<{ configured: boolean; quotes: Record<string, FugleQuoteEntry> }> => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(
+        `/api/quotes?symbols=${encodeURIComponent(symbolParam)}&_t=${Date.now()}`,
+        {
+          method: 'GET',
+          cache: 'no-store',
+          signal: controller.signal,
+        }
+      );
+      if (!res.ok) {
+        throw new Error(`Fugle 大盤氣候代理錯誤 (HTTP ${res.status})`);
+      }
+      const payload = (await res.json()) as {
+        configured?: boolean;
+        quotes?: Record<string, FugleQuoteEntry>;
+      };
+      if (!payload || !payload.configured || !payload.quotes) {
+        return { configured: false, quotes: {} };
+      }
+      return { configured: true, quotes: payload.quotes };
+    } finally {
+      window.clearTimeout(timer);
+    }
+  };
+
+  // 先抓加權指數 IX0001，僅在取不到漲跌幅時才備援抓 0050（節省額度）
+  const ixRes = await fetchSymbolQuote('TSE:IX0001');
+  if (!ixRes.configured) {
+    marketClimateMemoryCache = { configured: false, climate: null, fetchedAt: now };
+    return { configured: false, marketClimate: null, fromCache: false };
+  }
+
+  let climate: MarketClimateInfo | null = null;
+  const ixQuote = ixRes.quotes['IX0001'];
+  if (ixQuote && typeof ixQuote.changePct === 'number' && Number.isFinite(ixQuote.changePct)) {
+    climate = classifyMarketClimate('IX0001', ixQuote.price, ixQuote.changePct);
+  } else {
+    const etfRes = await fetchSymbolQuote('TSE:0050');
+    const etfQuote = etfRes.quotes['0050'];
+    if (
+      etfQuote &&
+      typeof etfQuote.changePct === 'number' &&
+      Number.isFinite(etfQuote.changePct)
+    ) {
+      climate = classifyMarketClimate('0050', etfQuote.price, etfQuote.changePct);
+    }
+  }
+
+  marketClimateMemoryCache = {
+    configured: true,
+    climate,
+    fetchedAt: now,
+  };
+
+  return {
+    configured: true,
+    marketClimate: climate,
+    fromCache: false,
+  };
+}
+
+/**
+ * 透過既有 Fugle 報價代理僅抓取 Top 5 標的即時報價（不含大盤指數，降低每分鐘請求數）
+ */
 export async function fetchSniperFugleQuotes(
   candidates: PreMarketCandidate[],
   timeoutMs = 8000
-): Promise<{ configured: boolean; quotes: Record<string, SniperIntradayQuote> }> {
+): Promise<{
+  configured: boolean;
+  quotes: Record<string, SniperIntradayQuote>;
+}> {
   if (candidates.length === 0) {
     return { configured: true, quotes: {} };
   }
 
   const symbolsParam = candidates
+    .slice(0, 5)
     .map((c) => `${c.market}:${normalizeStockCode(c.code)}`)
     .join(',');
 
@@ -399,7 +655,7 @@ export async function fetchSniperFugleQuotes(
     }
 
     const quotes: Record<string, SniperIntradayQuote> = {};
-    for (const c of candidates) {
+    for (const c of candidates.slice(0, 5)) {
       const code = normalizeStockCode(c.code);
       const q = payload.quotes[code];
       if (!q) continue;
@@ -449,6 +705,55 @@ export async function fetchSniperFugleQuotes(
   }
 }
 
+/**
+ * 防追高乖離雷達：
+ * - 0% <= 乖離 <= +0.5%（綠燈）：絕佳狙擊點（貼近均價，可掛限價承接）
+ * - +0.5% < 乖離 <= +0.8%（淺綠／藍燈）：略高於均價（建議掛限價等回測均價成交）
+ * - 乖離 > +0.8%（強制黃燈警告，禁止亮綠燈）：已拉高（乖離 +X.XX%）・嚴禁市價追高，等回測均價線再接
+ *   並將建議掛單價直接錨定在 VWAP ~ VWAP * 1.003 區間
+ */
+export function evaluateBiasRadar(currentPrice: number, vwap: number): BiasRadarInfo {
+  const biasPct = Number((((currentPrice - vwap) / vwap) * 100).toFixed(2));
+  const vwapRounded = roundTwStockPrice(vwap);
+  const vwapUpperTight = roundTwStockPrice(vwap * 1.003);
+  const currentRounded = roundTwStockPrice(currentPrice);
+
+  if (biasPct > 0.8) {
+    return {
+      biasPct,
+      level: 'chasing_warning',
+      label: `已拉高（乖離 +${biasPct.toFixed(2)}%）・嚴禁市價追高，等回測均價線再接`,
+      entryRange: {
+        low: Math.min(vwapRounded, vwapUpperTight),
+        high: Math.max(vwapRounded, vwapUpperTight),
+      },
+    };
+  }
+
+  if (biasPct > 0.5) {
+    const vwapUpperMid = roundTwStockPrice(vwap * 1.005);
+    return {
+      biasPct,
+      level: 'slight_high',
+      label: '略高於均價（建議掛限價等回測均價成交）',
+      entryRange: {
+        low: Math.min(vwapRounded, vwapUpperMid),
+        high: Math.max(vwapRounded, Math.min(currentRounded, vwapUpperMid)),
+      },
+    };
+  }
+
+  return {
+    biasPct,
+    level: 'ideal',
+    label: '絕佳狙擊點（貼近均價，可掛限價承接）',
+    entryRange: {
+      low: Math.min(vwapRounded, currentRounded),
+      high: Math.max(vwapRounded, currentRounded),
+    },
+  };
+}
+
 export function calculateDaytradeRisk(
   entryPrice: number,
   stopLoss: number,
@@ -460,6 +765,8 @@ export function calculateDaytradeRisk(
   const rawTakeProfit = safeEntry + riskPerShare * 1.8;
   const takeProfit = roundTwStockPrice(rawTakeProfit);
   const rewardPerShare = Math.max(0, Number((takeProfit - safeEntry).toFixed(2)));
+  const stopLossDistPct =
+    safeEntry > 0 ? Number((((safeEntry - safeStop) / safeEntry) * 100).toFixed(2)) : 0;
 
   const buyAmount = safeEntry * 1000;
   const stopSellAmount = safeStop * 1000;
@@ -484,6 +791,7 @@ export function calculateDaytradeRisk(
     riskPerShare,
     rewardPerShare,
     riskRewardRatio: riskPerShare > 0 ? Number((rewardPerShare / riskPerShare).toFixed(2)) : 1.8,
+    stopLossDistPct,
     buyFeeNtd,
     sellFeeNtd,
     taxNtd,
@@ -495,23 +803,35 @@ export function calculateDaytradeRisk(
 }
 
 /**
- * 09:05 單一標的決策演算法：
+ * 09:05 單一標的決策與淘汰引擎（Top 5 + 3 道實戰硬性風控濾網）：
  * 1. 紅燈淘汰：跌破均價轉弱 / 乖離 > 2.2% 禁止追高
  * 2. 兩大高勝率進場劇本：
  *    - 劇本 A（開低洗盤翻紅＋站穩昨收）：open < prevClose && currentPrice > prevClose && currentPrice >= vwap，停損 = Math.min(prevClose, vwap)，加分 +20
  *    - 劇本 B（開高強勢守穩均價線）：open >= prevClose && low >= open * 0.995 && bias <= 1.2%，停損 = vwap，加分 +15
- * 3. 依 preScore + 劇本加分 排序，只鎖定最高分第 1 名；若皆未通過則回傳 winner = null（今日空手觀望）
+ * 3. 三道硬性風控淘汰濾網：
+ *    - 最大停損距離過濾：stopLossDistPct > settings.maxStopLossDistPct
+ *    - 單筆最大虧損過濾：maxLossNtd > settings.maxLossPerTradeNtd
+ *    - 早盤爆量確認：prevVolumeLots > 0 && earlyVolRatioPct < settings.minEarlyVolRatioPct
+ * 4. 依 preScore + 劇本加分 排序，只鎖定最高分第 1 名；若皆未通過則回傳 winner = null
  */
-export function evaluateTop3Candidates(
+export function evaluateAt0905(
   candidates: PreMarketCandidate[],
   quotesMap: Record<string, SniperIntradayQuote>,
-  feeDiscount: number = DEFAULT_FEE_DISCOUNT
+  settings: SniperSettings = DEFAULT_SNIPER_SETTINGS
 ): SniperDecisionResult {
   let hasQuotes = false;
 
-  const prelim: EvaluatedSniperCandidate[] = candidates.slice(0, 3).map((candidate) => {
+  const prelim: EvaluatedSniperCandidate[] = candidates.slice(0, 5).map((candidate) => {
     const code = normalizeStockCode(candidate.code);
     const quote = quotesMap[code] ?? null;
+
+    const earlyVolRatioPct =
+      candidate.prevVolumeLots > 0 &&
+      quote?.volumeLots !== null &&
+      quote?.volumeLots !== undefined &&
+      Number.isFinite(quote.volumeLots)
+        ? Number(((quote.volumeLots / candidate.prevVolumeLots) * 100).toFixed(1))
+        : null;
 
     if (
       !quote ||
@@ -528,6 +848,9 @@ export function evaluateTop3Candidates(
         badgeText: '⏳ 等待即時報價',
         reason: '尚未取得完整開盤／現價／日內均價數據',
         biasPct: null,
+        biasRadar: null,
+        earlyVolRatioPct,
+        stopLossDistPct: null,
         scenarioId: null,
         scenarioName: null,
         bonusScore: 0,
@@ -552,6 +875,9 @@ export function evaluateTop3Candidates(
         badgeText: '❌ 跌破均價淘汰',
         reason: `跌破均價轉弱（現價 ${currentPrice} < 均價 ${vwap}）`,
         biasPct,
+        biasRadar: null,
+        earlyVolRatioPct,
+        stopLossDistPct: null,
         scenarioId: null,
         scenarioName: null,
         bonusScore: 0,
@@ -569,6 +895,9 @@ export function evaluateTop3Candidates(
         badgeText: '❌ 乖離過大',
         reason: `乖離過大禁止追高（均價乖離 +${biasPct.toFixed(2)}% > 2.2%）`,
         biasPct,
+        biasRadar: null,
+        earlyVolRatioPct,
+        stopLossDistPct: null,
         scenarioId: null,
         scenarioName: null,
         bonusScore: 0,
@@ -613,6 +942,9 @@ export function evaluateTop3Candidates(
         badgeText: '❌ 未符合劇本',
         reason: detail,
         biasPct,
+        biasRadar: null,
+        earlyVolRatioPct,
+        stopLossDistPct: null,
         scenarioId: null,
         scenarioName: null,
         bonusScore: 0,
@@ -622,31 +954,100 @@ export function evaluateTop3Candidates(
       };
     }
 
+    // 計算風報比與 3 道硬性實戰風控濾網
+    const riskCalc = calculateDaytradeRisk(currentPrice, stopLoss, settings.feeDiscount);
+    const stopLossDistPct = Number((((currentPrice - stopLoss) / currentPrice) * 100).toFixed(2));
+    const biasRadar = evaluateBiasRadar(currentPrice, vwap);
+
+    // 硬性濾網 1：最大停損距離過濾
+    if (stopLossDistPct > settings.maxStopLossDistPct) {
+      return {
+        candidate,
+        quote,
+        status: 'eliminated',
+        badgeText: '❌ 停損距離過大',
+        reason: `停損距離過大（${stopLossDistPct.toFixed(2)}%），錯過起漲點`,
+        biasPct,
+        biasRadar,
+        earlyVolRatioPct,
+        stopLossDistPct,
+        scenarioId,
+        scenarioName,
+        bonusScore: 0,
+        totalScore: candidate.preScore,
+        entryRange: null,
+        riskCalc,
+      };
+    }
+
+    // 硬性濾網 2：單筆最大虧損過濾
+    if (riskCalc.maxLossNtd > settings.maxLossPerTradeNtd) {
+      return {
+        candidate,
+        quote,
+        status: 'eliminated',
+        badgeText: '❌ 單筆風險超標',
+        reason: `單筆風險超標（-NT$ ${riskCalc.maxLossNtd.toLocaleString('zh-TW')}）`,
+        biasPct,
+        biasRadar,
+        earlyVolRatioPct,
+        stopLossDistPct,
+        scenarioId,
+        scenarioName,
+        bonusScore: 0,
+        totalScore: candidate.preScore,
+        entryRange: null,
+        riskCalc,
+      };
+    }
+
+    // 硬性濾網 3：早盤爆量確認（防無量假突破）
+    if (
+      candidate.prevVolumeLots > 0 &&
+      earlyVolRatioPct !== null &&
+      earlyVolRatioPct < settings.minEarlyVolRatioPct
+    ) {
+      return {
+        candidate,
+        quote,
+        status: 'eliminated',
+        badgeText: '❌ 早盤量能不足',
+        reason: `早盤量能不足（僅佔昨量 ${earlyVolRatioPct.toFixed(1)}%），防假突破`,
+        biasPct,
+        biasRadar,
+        earlyVolRatioPct,
+        stopLossDistPct,
+        scenarioId,
+        scenarioName,
+        bonusScore: 0,
+        totalScore: candidate.preScore,
+        entryRange: null,
+        riskCalc,
+      };
+    }
+
     const totalScore = Number((candidate.preScore + bonusScore).toFixed(1));
-    const riskCalc = calculateDaytradeRisk(currentPrice, stopLoss, feeDiscount);
-    const entryLow = roundTwStockPrice(Math.max(stopLoss, Math.min(currentPrice, vwap * 1.003)));
-    const entryHigh = roundTwStockPrice(Math.min(vwap * 1.02, currentPrice * 1.003));
 
     return {
       candidate,
       quote,
       status: 'runner_up',
       badgeText: '⏸️ 備選（分數次之）',
-      reason: `符合${scenarioName}（總分 ${totalScore}）`,
+      reason: `符合${scenarioName}（總分 ${totalScore}｜停損距 ${stopLossDistPct.toFixed(2)}%）`,
       biasPct,
+      biasRadar,
+      earlyVolRatioPct,
+      stopLossDistPct,
       scenarioId,
       scenarioName,
       bonusScore,
       totalScore,
-      entryRange: {
-        low: Math.min(entryLow, riskCalc.entryPrice),
-        high: Math.max(entryHigh, riskCalc.entryPrice),
-      },
+      entryRange: biasRadar.entryRange,
       riskCalc,
     };
   });
 
-  // 3. 選出總分最高第 1 名作為唯一鎖定標的
+  // 4. 選出總分最高第 1 名作為唯一鎖定標的
   const qualified = prelim
     .filter((item) => item.status === 'runner_up' && item.riskCalc && item.riskCalc.riskPerShare > 0)
     .sort((a, b) => {
@@ -675,103 +1076,168 @@ export function evaluateTop3Candidates(
 }
 
 /**
- * 模擬 09:05 測試模式 (Demo Mode) 擬真資料：
- * - 第 1 名：開低洗盤翻紅達標（劇本 A 勝出鎖定）
- * - 第 2 名：開高急拉乖離過大（> 2.2% 紅燈淘汰）
- * - 第 3 名：跌破日內均價轉弱（紅燈淘汰）
+ * 模擬 09:05 測試模式 (Demo Mode) Top 5 擬真資料（皆 <= 200 元，涵蓋各項風控濾網）：
+ * - #1 緯創 (114元)：劇本 A 達標，停損距 1.32%，最大虧損約 1,800 元，量能比 14.2% → ✅ 勝出鎖定
+ * - #2 仁寶 (38.8元)：劇本 B 達標，量能比 11.5% → ⏸️ 備選（分數次之）
+ * - #3 長榮 (188元)：劇本 A 但停損距離 2.66% > 2.0% → ❌ 停損距離過大
+ * - #4 英業達 (54.5元)：劇本 B 但早盤量能僅佔昨量 4.6% < 8.0% → ❌ 早盤量能不足
+ * - #5 鴻海 (178元)：跌破日內均價轉弱 → ❌ 跌破均價淘汰
  */
 export function getDemoSniperData(): {
+  scanDate: string;
   scanTime: string;
+  totalQualified: number;
   candidates: PreMarketCandidate[];
   quotes: Record<string, SniperIntradayQuote>;
+  marketClimate: MarketClimateInfo;
 } {
   const candidates: PreMarketCandidate[] = [
     {
       rank: 1,
       market: 'TSE',
-      code: '2382',
-      name: '廣達',
-      preScore: 86,
-      prevClose: 286.0,
-      prevHigh: 290.5,
-      prevLow: 281.0,
-      dayChangePct: 2.14,
-      amountBillion: 84.6,
-      volRatio: 2.35,
+      marketLabel: '上市',
+      code: '3231',
+      name: '緯創',
+      preScore: 95,
+      prevClose: 112.5,
+      prevHigh: 114.0,
+      prevLow: 110.0,
+      dayChangePct: 3.21,
+      amountBillion: 62.4,
+      prevVolumeLots: 55200,
     },
     {
       rank: 2,
       market: 'TSE',
-      code: '3231',
-      name: '緯創',
-      preScore: 84,
-      prevClose: 112.5,
-      prevHigh: 114.0,
-      prevLow: 110.0,
-      dayChangePct: 1.81,
-      amountBillion: 52.3,
-      volRatio: 2.12,
+      marketLabel: '上市',
+      code: '2324',
+      name: '仁寶',
+      preScore: 92,
+      prevClose: 38.2,
+      prevHigh: 38.6,
+      prevLow: 37.5,
+      dayChangePct: 2.69,
+      amountBillion: 24.8,
+      prevVolumeLots: 64800,
     },
     {
       rank: 3,
-      market: 'OTC',
-      code: '3324',
-      name: '雙鴻',
-      preScore: 81,
-      prevClose: 682.0,
-      prevHigh: 695.0,
-      prevLow: 670.0,
-      dayChangePct: 1.49,
-      amountBillion: 38.9,
-      volRatio: 1.94,
+      market: 'TSE',
+      marketLabel: '上市',
+      code: '2603',
+      name: '長榮',
+      preScore: 90,
+      prevClose: 183.0,
+      prevHigh: 185.0,
+      prevLow: 179.0,
+      dayChangePct: 2.81,
+      amountBillion: 71.2,
+      prevVolumeLots: 38900,
+    },
+    {
+      rank: 4,
+      market: 'TSE',
+      marketLabel: '上市',
+      code: '2356',
+      name: '英業達',
+      preScore: 88,
+      prevClose: 53.8,
+      prevHigh: 54.4,
+      prevLow: 52.6,
+      dayChangePct: 2.48,
+      amountBillion: 28.5,
+      prevVolumeLots: 53000,
+    },
+    {
+      rank: 5,
+      market: 'TSE',
+      marketLabel: '上市',
+      code: '2317',
+      name: '鴻海',
+      preScore: 86,
+      prevClose: 180.5,
+      prevHigh: 183.0,
+      prevLow: 178.0,
+      dayChangePct: 1.98,
+      amountBillion: 112.6,
+      prevVolumeLots: 62400,
     },
   ];
 
   const quotes: Record<string, SniperIntradayQuote> = {
-    // 1. 開低洗盤翻紅達標 (劇本 A)：open 284.5 < prevClose 286.0，currentPrice 288.5 > prevClose 286.0，vwap 286.5，bias = +0.70%
-    '2382': {
-      code: '2382',
-      open: 284.5,
-      currentPrice: 288.5,
-      high: 289.0,
-      low: 283.5,
-      vwap: 286.5,
-      isApproxVwap: false,
-      volumeLots: 9420,
-      changePct: 0.87,
-      prevClose: 286.0,
-    },
-    // 2. 乖離過大被擋：vwap 114.5，currentPrice 118.0，bias = +3.06% (> 2.2%)
+    // #1 緯創：開低 111.5 < 昨收 112.5，現價 114.0 > 昨收，vwap 113.0，stopLoss = 112.5 (1.32%)，量能 7840/55200 = 14.2%
     '3231': {
       code: '3231',
-      open: 114.0,
-      currentPrice: 118.0,
-      high: 118.5,
-      low: 113.5,
-      vwap: 114.5,
+      open: 111.5,
+      currentPrice: 114.0,
+      high: 114.5,
+      low: 111.0,
+      vwap: 113.0,
       isApproxVwap: false,
-      volumeLots: 14850,
-      changePct: 4.89,
+      volumeLots: 7840,
+      changePct: 1.33,
       prevClose: 112.5,
     },
-    // 3. 跌破均價淘汰：vwap 685.0，currentPrice 678.0 (< vwap)
-    '3324': {
-      code: '3324',
-      open: 686.0,
-      currentPrice: 678.0,
-      high: 690.0,
-      low: 676.0,
-      vwap: 685.0,
+    // #2 仁寶：開高 38.5 >= 昨收 38.2，最低 38.4 >= 38.31，現價 38.8，vwap 38.5，bias 0.78%，量能 7450/64800 = 11.5%
+    '2324': {
+      code: '2324',
+      open: 38.5,
+      currentPrice: 38.8,
+      high: 38.9,
+      low: 38.4,
+      vwap: 38.5,
       isApproxVwap: false,
-      volumeLots: 2180,
-      changePct: -0.59,
-      prevClose: 682.0,
+      volumeLots: 7450,
+      changePct: 1.57,
+      prevClose: 38.2,
+    },
+    // #3 長榮：開低 182.0 < 昨收 183.0，急拉現價 188.0，vwap 185.0 (bias 1.62%)，stopLoss = 183.0 → 停損距 2.66% (> 2.0% 淘汰)
+    '2603': {
+      code: '2603',
+      open: 182.0,
+      currentPrice: 188.0,
+      high: 188.5,
+      low: 181.5,
+      vwap: 185.0,
+      isApproxVwap: false,
+      volumeLots: 4820,
+      changePct: 2.73,
+      prevClose: 183.0,
+    },
+    // #4 英業達：開高 54.0 >= 昨收 53.8，守穩均價 54.1，現價 54.5 (bias 0.74%)，但量能僅 2440/53000 = 4.6% (< 8.0% 淘汰)
+    '2356': {
+      code: '2356',
+      open: 54.0,
+      currentPrice: 54.5,
+      high: 54.6,
+      low: 53.9,
+      vwap: 54.1,
+      isApproxVwap: false,
+      volumeLots: 2440,
+      changePct: 1.3,
+      prevClose: 53.8,
+    },
+    // #5 鴻海：跌破均價 181.0，現價 178.0 → 跌破均價淘汰
+    '2317': {
+      code: '2317',
+      open: 181.5,
+      currentPrice: 178.0,
+      high: 182.0,
+      low: 177.5,
+      vwap: 180.5,
+      isApproxVwap: false,
+      volumeLots: 5900,
+      changePct: -1.39,
+      prevClose: 180.5,
     },
   };
 
   return {
-    scanTime: '模擬 09:05 盤前掃描',
+    scanDate: getTaipeiDateKey(),
+    scanTime: '模擬 09:10 盤前掃描',
+    totalQualified: 112,
     candidates,
     quotes,
+    marketClimate: classifyMarketClimate('IX0001', 23185.4, 0.42),
   };
 }
