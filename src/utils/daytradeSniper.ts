@@ -8,7 +8,10 @@ export const DEFAULT_FEE_DISCOUNT = 0.28; // 2.8 折 (0.1425% * 0.28)
 export const DEFAULT_MAX_PRICE = 200; // 單張股價上限（元），0 = 不限
 export const DEFAULT_MAX_LOSS_PER_TRADE_NTD = 3000; // 單筆最大可承受虧損（元）
 export const DEFAULT_MAX_STOPLOSS_DIST_PCT = 2.0; // 最大停損距離上限（%）
-export const DEFAULT_MIN_EARLY_VOL_RATIO_PCT = 8.0; // 09:05 早盤爆量門檻（佔昨量 %）
+export const DEFAULT_MIN_EARLY_VOL_RATIO_PCT = 8.0; // 保留舊設定相容欄位
+export const MIN_INTRADAY_VOLUME_LOTS = 500; // 09:05 後當日累積成交量最低門檻（張）
+export const MIN_EST_VOL_RATIO = 1.0; // 動態預估全天量比最低門檻（倍）
+export const MIN_INTRADAY_AMPLITUDE_PCT = 1.8; // 當日即時振幅最低門檻（%）
 
 export const STANDARD_FEE_RATE = 0.001425;
 export const DAYTRADE_TAX_RATE = 0.0015; // 當沖證交稅減半 0.15%
@@ -123,6 +126,8 @@ export interface EvaluatedSniperCandidate {
   biasPct: number | null;
   biasRadar: BiasRadarInfo | null;
   earlyVolRatioPct: number | null;
+  estVolRatio: number | null;
+  intradayAmpPct: number | null;
   stopLossDistPct: number | null;
   scenarioId: SniperScenarioId | null;
   scenarioName: string | null;
@@ -230,6 +235,9 @@ export function getTaipeiDateKey(now: Date = new Date()): string {
   return `${year}-${month}-${day}`;
 }
 
+/**
+ * 嚴格以台北時間 (Asia/Taipei) 判斷是否已達或超過 10:15 (>= 10:15:00)
+ */
 export function isAfter1015Taipei(now: Date = new Date()): boolean {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Taipei',
@@ -245,7 +253,25 @@ export function isAfter1015Taipei(now: Date = new Date()): boolean {
   const second = Number(parts.find((p) => p.type === 'second')?.value ?? '0');
 
   const totalSec = hour * 3600 + minute * 60 + second;
-  return totalSec > 10 * 3600 + 15 * 60;
+  return totalSec >= 10 * 3600 + 15 * 60;
+}
+
+/**
+ * 依台北時間計算自 09:00 開盤至今經過的分鐘數，限制在 1 ~ 270 分鐘（防除以零）
+ */
+export function getTaipeiElapsedMarketMinutes(now: Date = new Date()): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Taipei',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+
+  const rawHour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
+  const hour = rawHour === 24 ? 0 : rawHour;
+  const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+  const elapsed = hour * 60 + minute - 9 * 60;
+  return Math.min(270, Math.max(1, elapsed));
 }
 
 export function getTacticalClockState(now: Date = new Date()): TacticalClockState {
@@ -311,7 +337,7 @@ export function getTacticalClockState(now: Date = new Date()): TacticalClockStat
     };
   }
 
-  if (totalSec >= t0910 && totalSec <= t1015) {
+  if (totalSec >= t0910 && totalSec < t1015) {
     return {
       phase: 'golden',
       taipeiTimeText,
@@ -327,8 +353,8 @@ export function getTacticalClockState(now: Date = new Date()): TacticalClockStat
     phase: 'locked',
     taipeiTimeText,
     taipeiDateKey,
-    title: '黃金時段結束｜強制收工鎖定',
-    subtitle: '10:15 後量能遞減、假突破增加，系統建議停止開新倉以守住戰果',
+    title: '已過 10:15 黃金時段・今日收工',
+    subtitle: '10:15 起量能遞減、假突破增加，系統已強制鎖定開新倉並暫停 10 秒輪詢',
     countdownSeconds: null,
     countdownText: null,
   };
@@ -803,34 +829,61 @@ export function calculateDaytradeRisk(
 }
 
 /**
- * 09:05 單一標的決策與淘汰引擎（Top 5 + 3 道實戰硬性風控濾網）：
+ * 09:05 單一標的決策與淘汰引擎（Top 5 + 實戰硬性風控與防牛皮濾網）：
  * 1. 紅燈淘汰：跌破均價轉弱 / 乖離 > 2.2% 禁止追高
  * 2. 兩大高勝率進場劇本：
  *    - 劇本 A（開低洗盤翻紅＋站穩昨收）：open < prevClose && currentPrice > prevClose && currentPrice >= vwap，停損 = Math.min(prevClose, vwap)，加分 +20
  *    - 劇本 B（開高強勢守穩均價線）：open >= prevClose && low >= open * 0.995 && bias <= 1.2%，停損 = vwap，加分 +15
- * 3. 三道硬性風控淘汰濾網：
+ * 3. 硬性風控與防牛皮淘汰濾網：
  *    - 最大停損距離過濾：stopLossDistPct > settings.maxStopLossDistPct
  *    - 單筆最大虧損過濾：maxLossNtd > settings.maxLossPerTradeNtd
- *    - 早盤爆量確認：prevVolumeLots > 0 && earlyVolRatioPct < settings.minEarlyVolRatioPct
+ *    - 當日最低振幅過濾：intradayAmpPct = ((high - low) / prevClose) * 100 < 1.8%
+ *    - 動態預估量比過濾（09:05 後）：當日累積 < 500 張 或 estVolRatio < 1.0
  * 4. 依 preScore + 劇本加分 排序，只鎖定最高分第 1 名；若皆未通過則回傳 winner = null
  */
 export function evaluateAt0905(
   candidates: PreMarketCandidate[],
   quotesMap: Record<string, SniperIntradayQuote>,
-  settings: SniperSettings = DEFAULT_SNIPER_SETTINGS
+  settings: SniperSettings = DEFAULT_SNIPER_SETTINGS,
+  elapsedMinsOverride?: number
 ): SniperDecisionResult {
   let hasQuotes = false;
+  const elapsedMins = Math.min(
+    270,
+    Math.max(1, Math.round(elapsedMinsOverride ?? getTaipeiElapsedMarketMinutes()))
+  );
 
   const prelim: EvaluatedSniperCandidate[] = candidates.slice(0, 5).map((candidate) => {
     const code = normalizeStockCode(candidate.code);
     const quote = quotesMap[code] ?? null;
 
-    const earlyVolRatioPct =
-      candidate.prevVolumeLots > 0 &&
+    const currentVolLots =
       quote?.volumeLots !== null &&
       quote?.volumeLots !== undefined &&
       Number.isFinite(quote.volumeLots)
-        ? Number(((quote.volumeLots / candidate.prevVolumeLots) * 100).toFixed(1))
+        ? quote.volumeLots
+        : null;
+
+    const earlyVolRatioPct =
+      candidate.prevVolumeLots > 0 && currentVolLots !== null
+        ? Number(((currentVolLots / candidate.prevVolumeLots) * 100).toFixed(1))
+        : null;
+
+    const estVolRatio =
+      candidate.prevVolumeLots > 0 && currentVolLots !== null
+        ? Number((((currentVolLots / elapsedMins) * 270) / candidate.prevVolumeLots).toFixed(2))
+        : null;
+
+    const refPrevClose =
+      candidate.prevClose > 0 ? candidate.prevClose : (quote?.prevClose ?? quote?.open ?? 0);
+
+    const intradayAmpPct =
+      quote?.high !== null &&
+      quote?.high !== undefined &&
+      quote?.low !== null &&
+      quote?.low !== undefined &&
+      refPrevClose > 0
+        ? Number((((quote.high - quote.low) / refPrevClose) * 100).toFixed(2))
         : null;
 
     if (
@@ -850,6 +903,8 @@ export function evaluateAt0905(
         biasPct: null,
         biasRadar: null,
         earlyVolRatioPct,
+        estVolRatio,
+        intradayAmpPct,
         stopLossDistPct: null,
         scenarioId: null,
         scenarioName: null,
@@ -862,7 +917,7 @@ export function evaluateAt0905(
 
     hasQuotes = true;
     const { currentPrice, open, low, vwap } = quote;
-    const prevClose = candidate.prevClose > 0 ? candidate.prevClose : (quote.prevClose ?? open);
+    const prevClose = refPrevClose > 0 ? refPrevClose : open;
     const bias = (currentPrice - vwap) / vwap;
     const biasPct = Number((bias * 100).toFixed(2));
 
@@ -877,6 +932,8 @@ export function evaluateAt0905(
         biasPct,
         biasRadar: null,
         earlyVolRatioPct,
+        estVolRatio,
+        intradayAmpPct,
         stopLossDistPct: null,
         scenarioId: null,
         scenarioName: null,
@@ -897,6 +954,8 @@ export function evaluateAt0905(
         biasPct,
         biasRadar: null,
         earlyVolRatioPct,
+        estVolRatio,
+        intradayAmpPct,
         stopLossDistPct: null,
         scenarioId: null,
         scenarioName: null,
@@ -944,6 +1003,8 @@ export function evaluateAt0905(
         biasPct,
         biasRadar: null,
         earlyVolRatioPct,
+        estVolRatio,
+        intradayAmpPct,
         stopLossDistPct: null,
         scenarioId: null,
         scenarioName: null,
@@ -954,7 +1015,7 @@ export function evaluateAt0905(
       };
     }
 
-    // 計算風報比與 3 道硬性實戰風控濾網
+    // 計算風報比與硬性實戰風控濾網
     const riskCalc = calculateDaytradeRisk(currentPrice, stopLoss, settings.feeDiscount);
     const stopLossDistPct = Number((((currentPrice - stopLoss) / currentPrice) * 100).toFixed(2));
     const biasRadar = evaluateBiasRadar(currentPrice, vwap);
@@ -970,6 +1031,8 @@ export function evaluateAt0905(
         biasPct,
         biasRadar,
         earlyVolRatioPct,
+        estVolRatio,
+        intradayAmpPct,
         stopLossDistPct,
         scenarioId,
         scenarioName,
@@ -991,6 +1054,8 @@ export function evaluateAt0905(
         biasPct,
         biasRadar,
         earlyVolRatioPct,
+        estVolRatio,
+        intradayAmpPct,
         stopLossDistPct,
         scenarioId,
         scenarioName,
@@ -1001,21 +1066,19 @@ export function evaluateAt0905(
       };
     }
 
-    // 硬性濾網 3：早盤爆量確認（防無量假突破）
-    if (
-      candidate.prevVolumeLots > 0 &&
-      earlyVolRatioPct !== null &&
-      earlyVolRatioPct < settings.minEarlyVolRatioPct
-    ) {
+    // 硬性濾網 3：當日最低振幅過濾（防牛皮無肉可吃）
+    if (intradayAmpPct !== null && intradayAmpPct < MIN_INTRADAY_AMPLITUDE_PCT) {
       return {
         candidate,
         quote,
         status: 'eliminated',
-        badgeText: '❌ 早盤量能不足',
-        reason: `早盤量能不足（僅佔昨量 ${earlyVolRatioPct.toFixed(1)}%），防假突破`,
+        badgeText: '❌ 振幅過小',
+        reason: `股性牛皮・振幅過小（${intradayAmpPct.toFixed(2)}%），無當沖肉可吃`,
         biasPct,
         biasRadar,
         earlyVolRatioPct,
+        estVolRatio,
+        intradayAmpPct,
         stopLossDistPct,
         scenarioId,
         scenarioName,
@@ -1024,6 +1087,39 @@ export function evaluateAt0905(
         entryRange: null,
         riskCalc,
       };
+    }
+
+    // 硬性濾網 4：動態預估量比與 500 張最低量過濾（09:05 後防量縮假突破）
+    if (elapsedMins >= 5) {
+      const belowMinLots = currentVolLots !== null && currentVolLots < MIN_INTRADAY_VOLUME_LOTS;
+      const belowEstRatio = estVolRatio !== null && estVolRatio < MIN_EST_VOL_RATIO;
+      if (belowMinLots || belowEstRatio) {
+        const reason =
+          estVolRatio !== null
+            ? belowMinLots
+              ? `量能萎縮（累積僅 ${Math.round(currentVolLots ?? 0)} 張，預估量為昨量 ${estVolRatio.toFixed(2)} 倍）`
+              : `量能萎縮（預估量為昨量 ${estVolRatio.toFixed(2)} 倍）`
+            : `量能萎縮（當日累積僅 ${Math.round(currentVolLots ?? 0)} 張 < ${MIN_INTRADAY_VOLUME_LOTS} 張）`;
+        return {
+          candidate,
+          quote,
+          status: 'eliminated',
+          badgeText: '❌ 量能萎縮',
+          reason,
+          biasPct,
+          biasRadar,
+          earlyVolRatioPct,
+          estVolRatio,
+          intradayAmpPct,
+          stopLossDistPct,
+          scenarioId,
+          scenarioName,
+          bonusScore: 0,
+          totalScore: candidate.preScore,
+          entryRange: null,
+          riskCalc,
+        };
+      }
     }
 
     const totalScore = Number((candidate.preScore + bonusScore).toFixed(1));
@@ -1037,6 +1133,8 @@ export function evaluateAt0905(
       biasPct,
       biasRadar,
       earlyVolRatioPct,
+      estVolRatio,
+      intradayAmpPct,
       stopLossDistPct,
       scenarioId,
       scenarioName,
@@ -1165,7 +1263,7 @@ export function getDemoSniperData(): {
   ];
 
   const quotes: Record<string, SniperIntradayQuote> = {
-    // #1 緯創：開低 111.5 < 昨收 112.5，現價 114.0 > 昨收，vwap 113.0，stopLoss = 112.5 (1.32%)，量能 7840/55200 = 14.2%
+    // #1 緯創：開低 111.5 < 昨收 112.5，現價 114.0 > 昨收，vwap 113.0，振幅 3.11%，09:10 量 3,200 張 → 預估量比 1.57x → ✅ 勝出鎖定
     '3231': {
       code: '3231',
       open: 111.5,
@@ -1174,24 +1272,24 @@ export function getDemoSniperData(): {
       low: 111.0,
       vwap: 113.0,
       isApproxVwap: false,
-      volumeLots: 7840,
+      volumeLots: 3200,
       changePct: 1.33,
       prevClose: 112.5,
     },
-    // #2 仁寶：開高 38.5 >= 昨收 38.2，最低 38.4 >= 38.31，現價 38.8，vwap 38.5，bias 0.78%，量能 7450/64800 = 11.5%
+    // #2 仁寶：開高 38.5 >= 昨收 38.2，振幅 2.09%，09:10 量 3,100 張 → 預估量比 1.29x → ⏸️ 備選（分數次之）
     '2324': {
       code: '2324',
       open: 38.5,
       currentPrice: 38.8,
-      high: 38.9,
-      low: 38.4,
+      high: 39.0,
+      low: 38.2,
       vwap: 38.5,
       isApproxVwap: false,
-      volumeLots: 7450,
+      volumeLots: 3100,
       changePct: 1.57,
       prevClose: 38.2,
     },
-    // #3 長榮：開低 182.0 < 昨收 183.0，急拉現價 188.0，vwap 185.0 (bias 1.62%)，stopLoss = 183.0 → 停損距 2.66% (> 2.0% 淘汰)
+    // #3 長榮：開低 182.0 < 昨收 183.0，急拉現價 188.0，stopLoss = 183.0 → 停損距 2.66% (> 2.0% 淘汰)
     '2603': {
       code: '2603',
       open: 182.0,
@@ -1200,11 +1298,11 @@ export function getDemoSniperData(): {
       low: 181.5,
       vwap: 185.0,
       isApproxVwap: false,
-      volumeLots: 4820,
+      volumeLots: 2800,
       changePct: 2.73,
       prevClose: 183.0,
     },
-    // #4 英業達：開高 54.0 >= 昨收 53.8，守穩均價 54.1，現價 54.5 (bias 0.74%)，但量能僅 2440/53000 = 4.6% (< 8.0% 淘汰)
+    // #4 英業達：開高 54.0 >= 昨收 53.8，但最高 54.6 / 最低 53.9 → 當日振幅僅 1.30% (< 1.8% 股性牛皮淘汰)
     '2356': {
       code: '2356',
       open: 54.0,
@@ -1217,17 +1315,17 @@ export function getDemoSniperData(): {
       changePct: 1.3,
       prevClose: 53.8,
     },
-    // #5 鴻海：跌破均價 181.0，現價 178.0 → 跌破均價淘汰
+    // #5 鴻海：開高 181.0 >= 昨收 180.5，振幅 2.22%，但 09:10 僅 1,200 張 → 預估量比 0.52x (< 1.0x 量能萎縮淘汰)
     '2317': {
       code: '2317',
-      open: 181.5,
-      currentPrice: 178.0,
-      high: 182.0,
-      low: 177.5,
-      vwap: 180.5,
+      open: 181.0,
+      currentPrice: 182.0,
+      high: 183.5,
+      low: 179.5,
+      vwap: 181.2,
       isApproxVwap: false,
-      volumeLots: 5900,
-      changePct: -1.39,
+      volumeLots: 1200,
+      changePct: 0.83,
       prevClose: 180.5,
     },
   };

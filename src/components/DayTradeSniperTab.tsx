@@ -240,10 +240,16 @@ export function DayTradeSniperTab() {
     };
   }, [autoPoll, demoMode, loadQuotesForCandidates]);
 
-  // 09:05 升級版決策引擎計算結果（Top 5 + 3 道實戰硬性風控濾網）
+  // 09:05 升級版決策引擎計算結果（Top 5 + 動態預估量比 + 最低振幅 + 停損與虧損濾網）
   const decision = useMemo(
-    () => evaluateAt0905(candidates, quotesMap, settings),
-    [candidates, quotesMap, settings]
+    () =>
+      evaluateAt0905(
+        candidates,
+        quotesMap,
+        settings,
+        demoMode ? (demoPhase === 'radar_watch' ? 7 : 10) : undefined
+      ),
+    [candidates, quotesMap, settings, demoMode, demoPhase]
   );
 
   // Demo 模式預設模擬 09:10 已解鎖狀態（並支援切換檢視 09:05 觀察期）
@@ -276,6 +282,7 @@ export function DayTradeSniperTab() {
   const isDisciplineLocked = isCircuitBroken || isTradeCapReached;
   const isMarketHeadwind = marketClimate?.status === 'headwind';
   const after1015 = !demoMode && isAfter1015Taipei();
+  const isSessionLocked = after1015 || displayClock.phase === 'locked';
 
   const handleRecordWin = () => {
     const next: DisciplineState = {
@@ -581,7 +588,7 @@ export function DayTradeSniperTab() {
           <span>
             風控：股價 {settings.maxPrice > 0 ? `≤${settings.maxPrice}元` : '不限'}｜單筆風險 ≤NT${' '}
             {settings.maxLossPerTradeNtd.toLocaleString('zh-TW')}｜停損距 ≤
-            {settings.maxStopLossDistPct}%｜爆量 ≥{settings.minEarlyVolRatioPct}%
+            {settings.maxStopLossDistPct}%｜預估量比 ≥1.0x（≥500張）｜振幅 ≥1.8%
           </span>
           {!fugleConfigured && !demoMode && (
             <span className="font-semibold text-amber-300">
@@ -779,8 +786,23 @@ export function DayTradeSniperTab() {
           </div>
         ) : winner && winner.riskCalc && winner.quote ? (
           <div className="space-y-5">
+            {/* >= 10:15 嚴格過時鎖定橫幅（非模擬模式下強制禁止綠燈解鎖） */}
+            {isSessionLocked && (
+              <div className="flex items-start gap-3 rounded-xl border-2 border-rose-500/55 bg-slate-900/90 p-3.5 text-slate-200 shadow-md">
+                <Lock className="mt-0.5 h-5 w-5 shrink-0 text-rose-400" />
+                <div>
+                  <p className="text-sm font-black text-rose-300">
+                    🔒 已過 10:15 黃金時段・今日收工
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-300">
+                    台北時間已超過 10:15（目前 {displayClock.taipeiTimeText}），系統已強制鎖定開新倉訊號並暫停 10 秒輪詢，以下數據僅供盤後覆盤檢視。
+                  </p>
+                </div>
+              </div>
+            )}
+
             {/* 09:05 ~ 09:09 雷達鎖定觀察期：醒目黃色橫幅 */}
-            {displayClock.phase === 'radar_watch' && (
+            {!isSessionLocked && displayClock.phase === 'radar_watch' && (
               <div className="flex items-start gap-3 rounded-xl border-2 border-amber-400/80 bg-amber-950/60 p-3.5 text-amber-100 shadow-md">
                 <Clock className="mt-0.5 h-5 w-5 shrink-0 text-amber-300" />
                 <div className="min-w-0 flex-1">
@@ -812,8 +834,13 @@ export function DayTradeSniperTab() {
             <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {/* 乖離 > +0.8% 或 09:05 觀察期禁止亮綠燈，強制改亮黃燈 */}
-                  {displayClock.phase === 'radar_watch' ? (
+                  {/* >= 10:15 強制鎖定；乖離 > +0.8% 或 09:05 觀察期禁止亮綠燈 */}
+                  {isSessionLocked ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-slate-800 px-2.5 py-0.5 text-xs font-bold text-rose-300 border border-rose-500/50">
+                      <Lock className="h-3.5 w-3.5" />
+                      已過 10:15 黃金時段・今日收工
+                    </span>
+                  ) : displayClock.phase === 'radar_watch' ? (
                     <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-0.5 text-xs font-bold text-amber-200 border border-amber-400/50">
                       <Crosshair className="h-3.5 w-3.5" />
                       09:05 雷達點名・等待 09:10 解鎖
@@ -840,9 +867,14 @@ export function DayTradeSniperTab() {
                   <span className="rounded-md bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-300 border border-sky-500/30">
                     盤前第 #{winner.candidate.rank} 名
                   </span>
-                  {winner.earlyVolRatioPct !== null && (
+                  {winner.estVolRatio !== null && (
                     <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-300 border border-emerald-500/30">
-                      量能比 {winner.earlyVolRatioPct.toFixed(1)}%
+                      預估量比 {winner.estVolRatio.toFixed(2)}x
+                    </span>
+                  )}
+                  {winner.intradayAmpPct !== null && (
+                    <span className="rounded-md bg-sky-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-sky-300 border border-sky-500/30">
+                      振幅 {winner.intradayAmpPct.toFixed(2)}%
                     </span>
                   )}
                 </div>
@@ -873,29 +905,35 @@ export function DayTradeSniperTab() {
               {/* 綜合戰術評分 */}
               <div
                 className={`flex shrink-0 items-center gap-3 rounded-2xl border px-4 py-3 ${
-                  winner.biasRadar?.level === 'chasing_warning' ||
-                  displayClock.phase === 'radar_watch'
-                    ? 'border-amber-400/45 bg-amber-950/25'
-                    : 'border-emerald-500/30 bg-emerald-950/25'
+                  isSessionLocked
+                    ? 'border-slate-700 bg-slate-900/70'
+                    : winner.biasRadar?.level === 'chasing_warning' ||
+                        displayClock.phase === 'radar_watch'
+                      ? 'border-amber-400/45 bg-amber-950/25'
+                      : 'border-emerald-500/30 bg-emerald-950/25'
                 }`}
               >
                 <div>
                   <div
                     className={`text-[11px] font-medium ${
-                      winner.biasRadar?.level === 'chasing_warning' ||
-                      displayClock.phase === 'radar_watch'
-                        ? 'text-amber-300/85'
-                        : 'text-emerald-300/80'
+                      isSessionLocked
+                        ? 'text-slate-400'
+                        : winner.biasRadar?.level === 'chasing_warning' ||
+                            displayClock.phase === 'radar_watch'
+                          ? 'text-amber-300/85'
+                          : 'text-emerald-300/80'
                     }`}
                   >
                     決策總分
                   </div>
                   <div
                     className={`font-mono text-2xl font-black ${
-                      winner.biasRadar?.level === 'chasing_warning' ||
-                      displayClock.phase === 'radar_watch'
-                        ? 'text-amber-300'
-                        : 'text-emerald-300'
+                      isSessionLocked
+                        ? 'text-slate-300'
+                        : winner.biasRadar?.level === 'chasing_warning' ||
+                            displayClock.phase === 'radar_watch'
+                          ? 'text-amber-300'
+                          : 'text-emerald-300'
                     }`}
                   >
                     {winner.totalScore}
@@ -903,7 +941,9 @@ export function DayTradeSniperTab() {
                 </div>
                 <div className="border-l border-white/15 pl-3 text-[11px] text-slate-300">
                   <div>盤前分數：{winner.candidate.preScore}</div>
-                  <div className="text-emerald-300">劇本加分：+{winner.bonusScore}</div>
+                  <div className={isSessionLocked ? 'text-slate-400' : 'text-emerald-300'}>
+                    劇本加分：+{winner.bonusScore}
+                  </div>
                 </div>
               </div>
             </div>
@@ -913,41 +953,51 @@ export function DayTradeSniperTab() {
               {/* 建議進場區間 + 防追高乖離雷達 */}
               <div
                 className={`rounded-xl border p-3.5 ${
-                  winner.biasRadar?.level === 'chasing_warning'
-                    ? 'border-amber-400/70 bg-amber-950/45 shadow-md shadow-amber-950/40'
-                    : winner.biasRadar?.level === 'slight_high'
-                      ? 'border-sky-400/50 bg-sky-950/30'
-                      : 'border-emerald-400/55 bg-emerald-950/30'
+                  isSessionLocked
+                    ? 'border-slate-700 bg-slate-900/70 opacity-85'
+                    : winner.biasRadar?.level === 'chasing_warning'
+                      ? 'border-amber-400/70 bg-amber-950/45 shadow-md shadow-amber-950/40'
+                      : winner.biasRadar?.level === 'slight_high'
+                        ? 'border-sky-400/50 bg-sky-950/30'
+                        : 'border-emerald-400/55 bg-emerald-950/30'
                 }`}
               >
                 <div className="flex items-center justify-between gap-1 text-xs font-bold">
                   <span
                     className={
-                      winner.biasRadar?.level === 'chasing_warning'
-                        ? 'text-amber-300'
-                        : winner.biasRadar?.level === 'slight_high'
-                          ? 'text-sky-300'
-                          : 'text-emerald-300'
+                      isSessionLocked
+                        ? 'text-slate-400'
+                        : winner.biasRadar?.level === 'chasing_warning'
+                          ? 'text-amber-300'
+                          : winner.biasRadar?.level === 'slight_high'
+                            ? 'text-sky-300'
+                            : 'text-emerald-300'
                     }
                   >
-                    {winner.biasRadar?.level === 'chasing_warning'
-                      ? '⚠ 建議掛單價（錨定均價）'
-                      : '建議進場區間'}
+                    {isSessionLocked
+                      ? '🔒 進場訊號已鎖定'
+                      : winner.biasRadar?.level === 'chasing_warning'
+                        ? '⚠ 建議掛單價（錨定均價）'
+                        : '建議進場區間'}
                   </span>
                   <span
                     className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${
-                      winner.biasRadar?.level === 'chasing_warning'
-                        ? 'bg-amber-400/25 text-amber-200'
-                        : winner.biasRadar?.level === 'slight_high'
-                          ? 'bg-sky-400/20 text-sky-200'
-                          : 'bg-emerald-400/20 text-emerald-200'
+                      isSessionLocked
+                        ? 'bg-rose-500/20 text-rose-300'
+                        : winner.biasRadar?.level === 'chasing_warning'
+                          ? 'bg-amber-400/25 text-amber-200'
+                          : winner.biasRadar?.level === 'slight_high'
+                            ? 'bg-sky-400/20 text-sky-200'
+                            : 'bg-emerald-400/20 text-emerald-200'
                     }`}
                   >
-                    {winner.biasRadar?.level === 'chasing_warning'
-                      ? '🟡 黃燈'
-                      : winner.biasRadar?.level === 'slight_high'
-                        ? '🔵 淺綠/藍'
-                        : '🟢 綠燈'}
+                    {isSessionLocked
+                      ? '🔒 已收工'
+                      : winner.biasRadar?.level === 'chasing_warning'
+                        ? '🟡 黃燈'
+                        : winner.biasRadar?.level === 'slight_high'
+                          ? '🔵 淺綠/藍'
+                          : '🟢 綠燈'}
                   </span>
                 </div>
                 <div className="mt-1.5 font-mono text-xl font-black text-white">
@@ -957,15 +1007,19 @@ export function DayTradeSniperTab() {
                 </div>
                 <div
                   className={`mt-1 text-[11px] font-semibold leading-snug ${
-                    winner.biasRadar?.level === 'chasing_warning'
-                      ? 'text-amber-200'
-                      : winner.biasRadar?.level === 'slight_high'
-                        ? 'text-sky-200/90'
-                        : 'text-emerald-200/90'
+                    isSessionLocked
+                      ? 'text-slate-400'
+                      : winner.biasRadar?.level === 'chasing_warning'
+                        ? 'text-amber-200'
+                        : winner.biasRadar?.level === 'slight_high'
+                          ? 'text-sky-200/90'
+                          : 'text-emerald-200/90'
                   }`}
                 >
-                  {winner.biasRadar?.label ??
-                    `均價乖離 ${winner.biasPct !== null ? `+${winner.biasPct.toFixed(2)}%` : '—'}`}
+                  {isSessionLocked
+                    ? '已過 10:15 黃金時段，僅供覆盤參考'
+                    : (winner.biasRadar?.label ??
+                      `均價乖離 ${winner.biasPct !== null ? `+${winner.biasPct.toFixed(2)}%` : '—'}`)}
                 </div>
               </div>
 
@@ -1042,9 +1096,10 @@ export function DayTradeSniperTab() {
                 </div>
               </div>
               <div>
-                <div className="text-[10px] text-slate-400">早盤量能比</div>
+                <div className="text-[10px] text-slate-400">預估量比 / 振幅</div>
                 <div className="font-mono text-xs font-bold text-emerald-300">
-                  {winner.earlyVolRatioPct !== null ? `${winner.earlyVolRatioPct.toFixed(1)}%` : '—'}
+                  {winner.estVolRatio !== null ? `${winner.estVolRatio.toFixed(2)}x` : '—'} /{' '}
+                  {winner.intradayAmpPct !== null ? `${winner.intradayAmpPct.toFixed(2)}%` : '—'}
                 </div>
               </div>
               <div>
@@ -1120,8 +1175,10 @@ export function DayTradeSniperTab() {
                         : 'border-rose-500/40 bg-rose-500/15 text-rose-300';
 
                 const volPass =
-                  item.earlyVolRatioPct !== null &&
-                  item.earlyVolRatioPct >= settings.minEarlyVolRatioPct;
+                  item.estVolRatio !== null &&
+                  item.estVolRatio >= 1.0 &&
+                  (quote?.volumeLots === null || quote?.volumeLots === undefined || quote.volumeLots >= 500);
+                const ampPass = item.intradayAmpPct !== null && item.intradayAmpPct >= 1.8;
 
                 return (
                   <div
@@ -1151,16 +1208,28 @@ export function DayTradeSniperTab() {
                         </span>
                         <span
                           className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
-                            item.earlyVolRatioPct === null
+                            item.estVolRatio === null
                               ? 'bg-slate-800/60 text-slate-400'
                               : volPass
                                 ? 'bg-emerald-500/15 text-emerald-300'
                                 : 'bg-rose-500/15 text-rose-300'
                           }`}
                         >
-                          量能比{' '}
-                          {item.earlyVolRatioPct !== null
-                            ? `${item.earlyVolRatioPct.toFixed(1)}%`
+                          預估量比{' '}
+                          {item.estVolRatio !== null ? `${item.estVolRatio.toFixed(2)}x` : '—'}
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                            item.intradayAmpPct === null
+                              ? 'bg-slate-800/60 text-slate-400'
+                              : ampPass
+                                ? 'bg-sky-500/15 text-sky-300'
+                                : 'bg-rose-500/15 text-rose-300'
+                          }`}
+                        >
+                          振幅{' '}
+                          {item.intradayAmpPct !== null
+                            ? `${item.intradayAmpPct.toFixed(2)}%`
                             : '—'}
                         </span>
                       </div>

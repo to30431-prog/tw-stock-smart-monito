@@ -42,6 +42,8 @@ const FOUR_DIGIT_CODE_RE = /^\d{4}$/;
 const MIN_PRICE = 15;
 const DEFAULT_MAX_PRICE = 200;
 const MIN_TRADE_VALUE = 500_000_000; // 5 億元
+const MIN_PREV_VOLUME_LOTS = 3000; // 昨日成交張數 >= 3,000 張（過濾無量股）
+const MIN_PREV_AMPLITUDE_PCT = 2.5; // 昨日日內振幅 >= 2.5%（過濾電信/金融等牛皮股）
 
 function parseNumber(raw: unknown): number | null {
   if (typeof raw === 'number') {
@@ -232,18 +234,25 @@ async function fetchTpexDailyRows(): Promise<RawDailyRow[]> {
 function scoreDailyRow(row: RawDailyRow, maxPrice: number | null): ScoredCandidate | null {
   const { open, high, low, close, tradeValue, change, prevVolumeLots } = row;
 
-  // 基本流動性與資金水位過濾
+  // 基本流動性、資金水位與防牛皮股過濾
   if (open <= 0 || high <= 0 || low <= 0 || close <= 0) return null;
   if (high < low) return null;
   if (close < MIN_PRICE) return null;
   if (maxPrice !== null && close > maxPrice) return null;
   if (tradeValue < MIN_TRADE_VALUE) return null;
+  if (prevVolumeLots < MIN_PREV_VOLUME_LOTS) return null;
 
   const amountBillion = tradeValue / 1e8;
 
-  // 前一日參考收盤價（用於計算當日漲跌幅與振幅）
+  // 前一日參考收盤價（防除以零）
   const refPrevClose =
     change !== null && close - change > 0 ? close - change : open;
+  if (refPrevClose <= 0) return null;
+
+  // 昨日日內振幅 >= 2.5%（過濾電信/金融/死水牛皮股）
+  const amplitudePct = ((high - low) / refPrevClose) * 100;
+  if (!Number.isFinite(amplitudePct) || amplitudePct < MIN_PREV_AMPLITUDE_PCT) return null;
+
   const dayChangePct = ((close - refPrevClose) / refPrevClose) * 100;
 
   // 1. 資金熱度（35 分）
@@ -289,7 +298,6 @@ function scoreDailyRow(row: RawDailyRow, maxPrice: number | null): ScoredCandida
   }
 
   // 4. 日內振幅健康度（10 分）
-  const amplitudePct = ((high - low) / refPrevClose) * 100;
   let amplitudeScore = 4;
   if (amplitudePct >= 2.5 && amplitudePct <= 8) {
     amplitudeScore = 10;
