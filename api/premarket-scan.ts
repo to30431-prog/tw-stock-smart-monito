@@ -43,7 +43,7 @@ const MIN_PRICE = 15;
 const DEFAULT_MAX_PRICE = 200;
 const MIN_TRADE_VALUE = 500_000_000; // 5 億元
 const MIN_PREV_VOLUME_LOTS = 3000; // 昨日成交張數 >= 3,000 張（過濾無量股）
-const MIN_PREV_AMPLITUDE_PCT = 2.5; // 昨日日內振幅 >= 2.5%（過濾電信/金融等牛皮股）
+const MIN_PREV_AMPLITUDE_PCT = 3.5; // 昨日日內振幅 >= 3.5%（聚焦波動足夠的活潑標的，過濾牛皮股）
 
 function parseNumber(raw: unknown): number | null {
   if (typeof raw === 'number') {
@@ -249,7 +249,7 @@ function scoreDailyRow(row: RawDailyRow, maxPrice: number | null): ScoredCandida
     change !== null && close - change > 0 ? close - change : open;
   if (refPrevClose <= 0) return null;
 
-  // 昨日日內振幅 >= 2.5%（過濾電信/金融/死水牛皮股）
+  // 昨日日內振幅 >= 3.5%（聚焦波動足夠的活潑標的，防除以零與數值異常）
   const amplitudePct = ((high - low) / refPrevClose) * 100;
   if (!Number.isFinite(amplitudePct) || amplitudePct < MIN_PREV_AMPLITUDE_PCT) return null;
 
