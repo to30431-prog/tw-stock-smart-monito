@@ -3,6 +3,13 @@ import type { MarketType } from '../types';
 import { normalizeStockCode, roundTwStockPrice } from './stockHelpers';
 
 export const PREMARKET_SCAN_ENDPOINT = '/api/premarket-scan';
+export const REALTIME_QUOTES_ENDPOINT = '/api/realtime-quotes';
+
+export type RealtimeQuoteSource = 'Fugle' | 'MIS備援' | 'Yahoo備援' | 'none';
+
+interface RealtimeQuoteEntry extends FugleQuoteEntry {
+  isApproxVwap?: boolean;
+}
 
 export const DEFAULT_FEE_DISCOUNT = 0.28; // 2.8 折 (0.1425% * 0.28)
 export const DEFAULT_MAX_PRICE = 200; // 單張股價上限（元），0 = 不限
@@ -544,18 +551,32 @@ const MARKET_CLIMATE_CACHE_TTL_MS = 60_000;
 
 let marketClimateMemoryCache: {
   configured: boolean;
+  source: RealtimeQuoteSource;
   climate: MarketClimateInfo | null;
   fetchedAt: number;
 } | null = null;
 
+function normalizeQuoteSource(raw: unknown): RealtimeQuoteSource {
+  if (raw === 'Fugle' || raw === 'MIS備援' || raw === 'Yahoo備援') {
+    return raw;
+  }
+  return 'none';
+}
+
 /**
  * 獨立節流抓取大盤氣候（IX0001，無資料則備援 0050）：
- * 60 秒內直接回傳記憶體快取，不跟著 10 秒個股輪詢重複消耗 Fugle API 額度
+ * 透過統一三層備援端點 /api/realtime-quotes，60 秒內直接回傳記憶體快取，
+ * 不跟著 10 秒個股輪詢重複消耗 API 額度
  */
 export async function fetchMarketClimateThrottled(
   force = false,
-  timeoutMs = 8000
-): Promise<{ configured: boolean; marketClimate: MarketClimateInfo | null; fromCache: boolean }> {
+  timeoutMs = 10000
+): Promise<{
+  configured: boolean;
+  source: RealtimeQuoteSource;
+  marketClimate: MarketClimateInfo | null;
+  fromCache: boolean;
+}> {
   const now = Date.now();
   if (
     !force &&
@@ -564,6 +585,7 @@ export async function fetchMarketClimateThrottled(
   ) {
     return {
       configured: marketClimateMemoryCache.configured,
+      source: marketClimateMemoryCache.source,
       marketClimate: marketClimateMemoryCache.climate,
       fromCache: true,
     };
@@ -571,12 +593,16 @@ export async function fetchMarketClimateThrottled(
 
   const fetchSymbolQuote = async (
     symbolParam: string
-  ): Promise<{ configured: boolean; quotes: Record<string, FugleQuoteEntry> }> => {
+  ): Promise<{
+    configured: boolean;
+    source: RealtimeQuoteSource;
+    quotes: Record<string, RealtimeQuoteEntry>;
+  }> => {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch(
-        `/api/quotes?symbols=${encodeURIComponent(symbolParam)}&_t=${Date.now()}`,
+        `${REALTIME_QUOTES_ENDPOINT}?symbols=${encodeURIComponent(symbolParam)}&_t=${Date.now()}`,
         {
           method: 'GET',
           cache: 'no-store',
@@ -584,16 +610,18 @@ export async function fetchMarketClimateThrottled(
         }
       );
       if (!res.ok) {
-        throw new Error(`Fugle 大盤氣候代理錯誤 (HTTP ${res.status})`);
+        throw new Error(`即時報價代理錯誤 (HTTP ${res.status})`);
       }
       const payload = (await res.json()) as {
         configured?: boolean;
-        quotes?: Record<string, FugleQuoteEntry>;
+        source?: string;
+        quotes?: Record<string, RealtimeQuoteEntry>;
       };
+      const source = normalizeQuoteSource(payload?.source);
       if (!payload || !payload.configured || !payload.quotes) {
-        return { configured: false, quotes: {} };
+        return { configured: false, source, quotes: {} };
       }
-      return { configured: true, quotes: payload.quotes };
+      return { configured: true, source, quotes: payload.quotes };
     } finally {
       window.clearTimeout(timer);
     }
@@ -602,16 +630,25 @@ export async function fetchMarketClimateThrottled(
   // 先抓加權指數 IX0001，僅在取不到漲跌幅時才備援抓 0050（節省額度）
   const ixRes = await fetchSymbolQuote('TSE:IX0001');
   if (!ixRes.configured) {
-    marketClimateMemoryCache = { configured: false, climate: null, fetchedAt: now };
-    return { configured: false, marketClimate: null, fromCache: false };
+    marketClimateMemoryCache = {
+      configured: false,
+      source: ixRes.source,
+      climate: null,
+      fetchedAt: now,
+    };
+    return { configured: false, source: ixRes.source, marketClimate: null, fromCache: false };
   }
 
   let climate: MarketClimateInfo | null = null;
+  let usedSource: RealtimeQuoteSource = ixRes.source;
   const ixQuote = ixRes.quotes['IX0001'];
   if (ixQuote && typeof ixQuote.changePct === 'number' && Number.isFinite(ixQuote.changePct)) {
     climate = classifyMarketClimate('IX0001', ixQuote.price, ixQuote.changePct);
   } else {
     const etfRes = await fetchSymbolQuote('TSE:0050');
+    if (etfRes.source !== 'none') {
+      usedSource = etfRes.source;
+    }
     const etfQuote = etfRes.quotes['0050'];
     if (
       etfQuote &&
@@ -624,29 +661,76 @@ export async function fetchMarketClimateThrottled(
 
   marketClimateMemoryCache = {
     configured: true,
+    source: usedSource,
     climate,
     fetchedAt: now,
   };
 
   return {
     configured: true,
+    source: usedSource,
     marketClimate: climate,
     fromCache: false,
   };
 }
 
 /**
- * 透過既有 Fugle 報價代理僅抓取 Top 5 標的即時報價（不含大盤指數，降低每分鐘請求數）
+ * 若前一次該檔已有有效 VWAP 且備援管道僅回傳近似值時，做指數平滑防呆
+ * （避免切換備援瞬間均價劇烈跳動導致誤判淘汰）
+ */
+export function mergeQuotesWithVwapSmoothing(
+  prevQuotes: Record<string, SniperIntradayQuote>,
+  nextQuotes: Record<string, SniperIntradayQuote>
+): Record<string, SniperIntradayQuote> {
+  const merged: Record<string, SniperIntradayQuote> = {};
+
+  for (const [code, nextQuote] of Object.entries(nextQuotes)) {
+    const prevQuote = prevQuotes[code];
+    const hasPrevValidVwap =
+      prevQuote !== undefined &&
+      typeof prevQuote.vwap === 'number' &&
+      Number.isFinite(prevQuote.vwap) &&
+      prevQuote.vwap > 0;
+
+    if (hasPrevValidVwap && nextQuote.isApproxVwap) {
+      const prevVwap = prevQuote.vwap as number;
+      const nextVwap =
+        typeof nextQuote.vwap === 'number' && Number.isFinite(nextQuote.vwap) && nextQuote.vwap > 0
+          ? nextQuote.vwap
+          : null;
+
+      const smoothedVwap =
+        nextVwap !== null
+          ? Number((prevVwap * 0.7 + nextVwap * 0.3).toFixed(2))
+          : prevVwap;
+
+      merged[code] = {
+        ...nextQuote,
+        vwap: smoothedVwap,
+        isApproxVwap: true,
+      };
+    } else {
+      merged[code] = nextQuote;
+    }
+  }
+
+  return merged;
+}
+
+/**
+ * 透過統一三層自動備援端點 (/api/realtime-quotes) 抓取 Top 5 標的即時報價
+ * （Fugle 主力 → 證交所 MIS 第一備援 → Yahoo Finance 第二備援）
  */
 export async function fetchSniperFugleQuotes(
   candidates: PreMarketCandidate[],
-  timeoutMs = 8000
+  timeoutMs = 12000
 ): Promise<{
   configured: boolean;
+  source: RealtimeQuoteSource;
   quotes: Record<string, SniperIntradayQuote>;
 }> {
   if (candidates.length === 0) {
-    return { configured: true, quotes: {} };
+    return { configured: true, source: 'none', quotes: {} };
   }
 
   const symbolsParam = candidates
@@ -659,7 +743,7 @@ export async function fetchSniperFugleQuotes(
 
   try {
     const res = await fetch(
-      `/api/quotes?symbols=${encodeURIComponent(symbolsParam)}&_t=${Date.now()}`,
+      `${REALTIME_QUOTES_ENDPOINT}?symbols=${encodeURIComponent(symbolsParam)}&_t=${Date.now()}`,
       {
         method: 'GET',
         cache: 'no-store',
@@ -668,16 +752,19 @@ export async function fetchSniperFugleQuotes(
     );
 
     if (!res.ok) {
-      throw new Error(`Fugle 即時報價代理錯誤 (HTTP ${res.status})`);
+      throw new Error(`即時報價代理錯誤 (HTTP ${res.status})`);
     }
 
     const payload = (await res.json()) as {
       configured?: boolean;
-      quotes?: Record<string, FugleQuoteEntry>;
+      source?: string;
+      quotes?: Record<string, RealtimeQuoteEntry>;
     };
 
+    const source = normalizeQuoteSource(payload?.source);
+
     if (!payload || !payload.configured || !payload.quotes) {
-      return { configured: false, quotes: {} };
+      return { configured: false, source, quotes: {} };
     }
 
     const quotes: Record<string, SniperIntradayQuote> = {};
@@ -699,10 +786,14 @@ export async function fetchSniperFugleQuotes(
         typeof q.avgPrice === 'number' && Number.isFinite(q.avgPrice) && q.avgPrice > 0
           ? q.avgPrice
           : null;
-      let isApproxVwap = false;
+      let isApproxVwap = Boolean(q.isApproxVwap) || source !== 'Fugle';
 
       if (vwap === null && high !== null && low !== null && currentPrice !== null) {
-        vwap = Number(((high + low + currentPrice) / 3).toFixed(2));
+        if (open !== null) {
+          vwap = Number(((open + high + low + currentPrice) / 4).toFixed(2));
+        } else {
+          vwap = Number(((high + low + currentPrice) / 3).toFixed(2));
+        }
         isApproxVwap = true;
       }
 
@@ -725,7 +816,7 @@ export async function fetchSniperFugleQuotes(
       };
     }
 
-    return { configured: true, quotes };
+    return { configured: true, source, quotes };
   } finally {
     window.clearTimeout(timer);
   }

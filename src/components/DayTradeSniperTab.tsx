@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Bell,
+  BellOff,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -20,7 +22,10 @@ import {
   Sun,
   TrendingDown,
   TrendingUp,
+  Volume2,
+  VolumeX,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   classifyMarketClimate,
@@ -39,17 +44,38 @@ import {
   isAfter1015Taipei,
   loadDisciplineState,
   loadSniperSettings,
+  mergeQuotesWithVwapSmoothing,
   PREMARKET_SCAN_ENDPOINT,
   saveDisciplineState,
   saveSniperSettings,
   type DisciplineState,
   type MarketClimateInfo,
   type PreMarketCandidate,
+  type RealtimeQuoteSource,
   type SniperIntradayQuote,
   type SniperSettings,
   type TacticalClockState,
 } from '../utils/daytradeSniper';
-import { formatLots, formatPrice, formatSignedPct, formatTaipeiTime } from '../utils/stockHelpers';
+import {
+  appendQuoteSnapshots,
+  buildDemoSnapshotMap,
+  evaluateDualTimeframeSignal,
+  isInGoldenWindowTaipei,
+  MAX_SNAPSHOTS_PER_STOCK,
+  playSignalChime,
+  sendBrowserSignalNotification,
+  SIGNAL_COOLDOWN_MS,
+  type DualTimeframeSignalResult,
+  type SignalAlertRecord,
+  type SnapshotBufferMap,
+} from '../utils/dualTimeframeSignal';
+import {
+  formatLots,
+  formatPrice,
+  formatSignedPct,
+  formatTaipeiTime,
+  normalizeStockCode,
+} from '../utils/stockHelpers';
 
 const MAX_DAILY_TRADES = 2;
 const CIRCUIT_BREAKER_LOSSES = 2;
@@ -86,14 +112,28 @@ export function DayTradeSniperTab() {
   const [loadingScan, setLoadingScan] = useState(false);
   const [loadingQuotes, setLoadingQuotes] = useState(false);
   const [lastQuoteAt, setLastQuoteAt] = useState<string>('');
+  const [quoteSource, setQuoteSource] = useState<RealtimeQuoteSource | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  // 雙週期（5分K方向＋1分K扣板機）輕量快照緩衝與訊號提示開關（純前端記憶體）
+  const [snapshotsMap, setSnapshotsMap] = useState<SnapshotBufferMap>({});
+  const [signalAlertEnabled, setSignalAlertEnabled] = useState<boolean>(true);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(false);
+  const [recentAlerts, setRecentAlerts] = useState<SignalAlertRecord[]>([]);
+
   const candidatesRef = useRef<PreMarketCandidate[]>(candidates);
+  const quotesMapRef = useRef<Record<string, SniperIntradayQuote>>(quotesMap);
   const pollInFlightRef = useRef(false);
+  const signalCooldownRef = useRef<Map<string, number>>(new Map());
+  const activeBullishCodesRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     candidatesRef.current = candidates;
   }, [candidates]);
+
+  useEffect(() => {
+    quotesMapRef.current = quotesMap;
+  }, [quotesMap]);
 
   // 台北時間即時戰術時鐘（每秒更新，跨日自動重置紀律鎖，逾 10:15 自動暫停輪詢）
   useEffect(() => {
@@ -113,7 +153,7 @@ export function DayTradeSniperTab() {
     return () => window.clearInterval(id);
   }, []);
 
-  // 抓取 Fugle 即時報價（僅 Top 5 個股；大盤氣候獨立 60 秒節流快取）
+  // 抓取即時報價（三層備援：Fugle → MIS → Yahoo；僅 Top 5 個股；大盤氣候獨立 60 秒節流快取）
   const loadQuotesForCandidates = useCallback(
     async (targetList: PreMarketCandidate[], forceClimate = false) => {
       if (pollInFlightRef.current) return;
@@ -124,17 +164,25 @@ export function DayTradeSniperTab() {
           fetchSniperFugleQuotes(targetList),
           fetchMarketClimateThrottled(forceClimate),
         ]);
-        const isConfigured = quotesRes.configured && climateRes.configured;
+        const isConfigured = quotesRes.configured || climateRes.configured;
         setFugleConfigured(isConfigured);
         if (quotesRes.configured) {
-          setQuotesMap(quotesRes.quotes);
+          const nextQuotes = mergeQuotesWithVwapSmoothing(quotesMapRef.current, quotesRes.quotes);
+          quotesMapRef.current = nextQuotes;
+          setQuotesMap(nextQuotes);
+          setSnapshotsMap((prev) => appendQuoteSnapshots(prev, nextQuotes));
           setLastQuoteAt(formatTaipeiTime());
+          if (quotesRes.source !== 'none') {
+            setQuoteSource(quotesRes.source);
+          } else if (climateRes.source !== 'none') {
+            setQuoteSource(climateRes.source);
+          }
         }
         if (climateRes.configured) {
           setMarketClimate(climateRes.marketClimate);
         }
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Fugle 即時報價抓取失敗');
+        setErrorMsg(err instanceof Error ? err.message : '即時報價抓取失敗');
       } finally {
         setLoadingQuotes(false);
         pollInFlightRef.current = false;
@@ -166,19 +214,27 @@ export function DayTradeSniperTab() {
 
   // 切換 Demo Mode 或首次進入分頁時載入資料
   useEffect(() => {
+    signalCooldownRef.current.clear();
+    activeBullishCodesRef.current.clear();
+    setRecentAlerts([]);
+
     if (demoMode) {
       setErrorMsg(null);
       const demo = getDemoSniperData();
       setCandidates(demo.candidates);
       setScanTime(demo.scanTime);
       setTotalQualified(demo.totalQualified);
+      quotesMapRef.current = demo.quotes;
       setQuotesMap(demo.quotes);
+      setSnapshotsMap(buildDemoSnapshotMap(demo.candidates, demo.quotes));
       setMarketClimate(demo.marketClimate);
       setFugleConfigured(true);
       setLastQuoteAt('09:10:00 (模擬)');
+      setQuoteSource(null);
       setDemoPhase('golden');
       return;
     }
+    setSnapshotsMap({});
     void loadAllLive();
   }, [demoMode, loadAllLive]);
 
@@ -283,6 +339,110 @@ export function DayTradeSniperTab() {
   const isMarketHeadwind = marketClimate?.status === 'headwind';
   const after1015 = !demoMode && isAfter1015Taipei();
   const isSessionLocked = after1015 || displayClock.phase === 'locked';
+  const inGoldenWindow = demoMode ? demoPhase === 'golden' : isInGoldenWindowTaipei();
+
+  // 雙週期（5分K方向＋1分K扣板機）即時訊號計算（純前端記憶體，零額度消耗）
+  const dualSignalsMap = useMemo<Record<string, DualTimeframeSignalResult>>(() => {
+    const result: Record<string, DualTimeframeSignalResult> = {};
+    for (const item of decision.evaluated) {
+      const code = normalizeStockCode(item.candidate.code);
+      const snaps = snapshotsMap[code] ?? [];
+      result[code] = evaluateDualTimeframeSignal(item, snaps, {
+        inGoldenWindow,
+        wasPreviouslyActive: activeBullishCodesRef.current.has(code),
+      });
+    }
+    return result;
+  }, [decision.evaluated, snapshotsMap, inGoldenWindow]);
+
+  // 追蹤合格標的並於 09:10~10:15 黃金窗內觸發 90 秒去重訊號提醒
+  useEffect(() => {
+    for (const item of decision.evaluated) {
+      const code = normalizeStockCode(item.candidate.code);
+      if (item.status === 'winner' || item.status === 'runner_up') {
+        activeBullishCodesRef.current.add(code);
+      }
+    }
+
+    if (!inGoldenWindow) return;
+
+    const nowMs = Date.now();
+    const newlyTriggered: SignalAlertRecord[] = [];
+
+    for (const item of decision.evaluated) {
+      const code = normalizeStockCode(item.candidate.code);
+      const sig = dualSignalsMap[code];
+      if (!sig || !sig.oneMinSignal || !sig.oneMinMessage) continue;
+
+      const cooldownKey = `${code}:${sig.oneMinSignal}`;
+      const lastFiredAt = signalCooldownRef.current.get(cooldownKey) ?? 0;
+      if (nowMs - lastFiredAt < SIGNAL_COOLDOWN_MS) continue;
+
+      signalCooldownRef.current.set(cooldownKey, nowMs);
+
+      const record: SignalAlertRecord = {
+        id: `${cooldownKey}-${nowMs}`,
+        code,
+        name: item.candidate.name,
+        signalType: sig.oneMinSignal,
+        label: sig.oneMinLabel,
+        message: sig.oneMinMessage,
+        price: item.quote?.currentPrice ?? 0,
+        vwap: item.quote?.vwap ?? 0,
+        taipeiTimeText: sig.triggeredAt ?? displayClock.taipeiTimeText,
+        timestampMs: nowMs,
+      };
+      newlyTriggered.push(record);
+    }
+
+    if (newlyTriggered.length > 0) {
+      setRecentAlerts((prev) => [...newlyTriggered, ...prev].slice(0, 5));
+
+      if (!demoMode) {
+        for (const rec of newlyTriggered) {
+          if (signalAlertEnabled) {
+            sendBrowserSignalNotification(rec);
+          }
+          if (soundEnabled) {
+            playSignalChime(rec.signalType);
+          }
+        }
+      }
+    }
+  }, [
+    decision.evaluated,
+    dualSignalsMap,
+    inGoldenWindow,
+    demoMode,
+    signalAlertEnabled,
+    soundEnabled,
+    displayClock.taipeiTimeText,
+  ]);
+
+  const handleToggleSignalAlert = () => {
+    setSignalAlertEnabled((prev) => {
+      const next = !prev;
+      if (
+        next &&
+        typeof window !== 'undefined' &&
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'default'
+      ) {
+        void Notification.requestPermission().catch(() => {});
+      }
+      return next;
+    });
+  };
+
+  const handleToggleSound = () => {
+    setSoundEnabled((prev) => {
+      const next = !prev;
+      if (next) {
+        playSignalChime('PULLBACK_REBOUND');
+      }
+      return next;
+    });
+  };
 
   const handleRecordWin = () => {
     const next: DisciplineState = {
@@ -392,7 +552,9 @@ export function DayTradeSniperTab() {
       const demo = getDemoSniperData();
       setCandidates(demo.candidates);
       setTotalQualified(demo.totalQualified);
+      quotesMapRef.current = demo.quotes;
       setQuotesMap(demo.quotes);
+      setSnapshotsMap(buildDemoSnapshotMap(demo.candidates, demo.quotes));
       setMarketClimate(demo.marketClimate);
       setLastQuoteAt('09:10:00 (模擬)');
       return;
@@ -453,6 +615,9 @@ export function DayTradeSniperTab() {
   }, [marketClimate]);
 
   const winner = decision.winner;
+  const winnerDualSignal = winner
+    ? dualSignalsMap[normalizeStockCode(winner.candidate.code)] ?? null
+    : null;
 
   return (
     <div className="space-y-4">
@@ -566,6 +731,44 @@ export function DayTradeSniperTab() {
               </button>
             )}
 
+            {/* 雙週期訊號提示開關（預設開啟；90 秒去重防洗版） */}
+            <button
+              type="button"
+              onClick={handleToggleSignalAlert}
+              title="開啟後於 09:10–10:15 偵測到 1 分 K 扣板機／轉弱訊號時顯示提醒（支援桌面通知，每檔同訊號 90 秒內不重複）"
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                signalAlertEnabled
+                  ? 'border-sky-400/60 bg-sky-500/20 text-sky-100'
+                  : 'border-slate-700/80 bg-slate-950/60 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+              }`}
+            >
+              {signalAlertEnabled ? (
+                <Bell className="h-3.5 w-3.5 text-sky-300" />
+              ) : (
+                <BellOff className="h-3.5 w-3.5" />
+              )}
+              <span>訊號提示 {signalAlertEnabled ? 'ON' : 'OFF'}</span>
+            </button>
+
+            {/* 輕量 Web Audio 提示音開關（預設關閉，一鍵切換） */}
+            <button
+              type="button"
+              onClick={handleToggleSound}
+              title="切換訊號觸發時的輕量 Web Audio 提示音"
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition ${
+                soundEnabled
+                  ? 'border-amber-400/60 bg-amber-500/20 text-amber-100'
+                  : 'border-slate-700/80 bg-slate-950/60 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+              }`}
+            >
+              {soundEnabled ? (
+                <Volume2 className="h-3.5 w-3.5 text-amber-300" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden sm:inline">提示音</span>
+            </button>
+
             {/* 風控與手續費設定抽屜 */}
             <button
               type="button"
@@ -584,7 +787,22 @@ export function DayTradeSniperTab() {
             盤前掃描：{scanTime || '尚未載入'}
             {totalQualified > 0 ? `（符合條件 ${totalQualified} 檔 → Top 5）` : ''}
           </span>
-          <span>報價更新：{lastQuoteAt || '—'}</span>
+          <span className="inline-flex items-center gap-1.5">
+            <span>報價更新：{lastQuoteAt || '—'}</span>
+            {!demoMode && quoteSource && quoteSource !== 'none' && (
+              <span
+                className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none ${
+                  quoteSource === 'Fugle'
+                    ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
+                    : quoteSource === 'MIS備援'
+                      ? 'border-amber-400/45 bg-amber-500/20 text-amber-200'
+                      : 'border-orange-400/45 bg-orange-500/20 text-orange-200'
+                }`}
+              >
+                [{quoteSource}]
+              </span>
+            )}
+          </span>
           <span>
             風控：股價 {settings.maxPrice > 0 ? `≤${settings.maxPrice}元` : '不限'}｜單筆風險 ≤NT${' '}
             {settings.maxLossPerTradeNtd.toLocaleString('zh-TW')}｜停損距 ≤
@@ -592,7 +810,7 @@ export function DayTradeSniperTab() {
           </span>
           {!fugleConfigured && !demoMode && (
             <span className="font-semibold text-amber-300">
-              ⚠ 後端未偵測到 FUGLE_API_KEY，無法取得即時報價（可先開啟「模擬 09:05 測試」體驗）
+              ⚠ 目前三層即時報價源（Fugle / MIS / Yahoo）暫時皆無回應（可先開啟「模擬 09:10 測試」體驗）
             </span>
           )}
         </div>
@@ -737,6 +955,64 @@ export function DayTradeSniperTab() {
             </p>
           </div>
         </div>
+      )}
+
+      {/* 1.8 雙週期 1 分 K 即時觸發提醒卡（90 秒防重複洗版，手機友善） */}
+      {signalAlertEnabled && recentAlerts.length > 0 && (
+        <section className="rounded-2xl border border-sky-500/40 bg-sky-950/25 px-4 py-3 shadow-md">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Zap className="h-4 w-4 shrink-0 text-amber-300" />
+              <span className="text-xs font-bold text-sky-100">
+                最新雙週期訊號提醒（90 秒防洗版）
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRecentAlerts([])}
+              className="rounded-lg px-2 py-0.5 text-[11px] font-medium text-slate-400 transition hover:bg-slate-800/80 hover:text-white"
+            >
+              清除
+            </button>
+          </div>
+          <div className="mt-2 space-y-1.5">
+            {recentAlerts.slice(0, 3).map((alert) => {
+              const isWeak = alert.signalType === 'WEAKNESS_ALERT';
+              return (
+                <div
+                  key={alert.id}
+                  className={`flex flex-col gap-1 rounded-xl border px-3 py-2 text-xs sm:flex-row sm:items-center sm:justify-between ${
+                    isWeak
+                      ? 'border-rose-500/50 bg-rose-950/45 text-rose-100'
+                      : 'border-emerald-500/45 bg-emerald-950/35 text-emerald-100'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-[11px] opacity-75">
+                      {alert.taipeiTimeText}
+                    </span>
+                    <span className="font-mono font-bold text-white">
+                      {alert.code} {alert.name}
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        isWeak
+                          ? 'bg-rose-500/25 text-rose-200 border border-rose-400/40'
+                          : 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40'
+                      }`}
+                    >
+                      {alert.label}
+                    </span>
+                    <span className="font-medium">{alert.message}</span>
+                  </div>
+                  <span className="font-mono text-[11px] opacity-80">
+                    現價 {formatPrice(alert.price)} / 均價 {formatPrice(alert.vwap)}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
 
       {/* 2. 主視覺戰術卡（Hero Card） */}
@@ -947,6 +1223,88 @@ export function DayTradeSniperTab() {
                 </div>
               </div>
             </div>
+
+            {/* 雙週期（5分K方向＋1分K扣板機）訊號狀態列 */}
+            {winnerDualSignal && (
+              <div
+                className={`flex flex-col gap-2 rounded-xl border px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between ${
+                  winnerDualSignal.oneMinSignal === 'WEAKNESS_ALERT'
+                    ? 'border-rose-500/60 bg-rose-950/40'
+                    : winnerDualSignal.oneMinSignal === 'PULLBACK_REBOUND' ||
+                        winnerDualSignal.oneMinSignal === 'BREAKOUT_VOLUME'
+                      ? 'border-emerald-400/60 bg-emerald-950/35'
+                      : winnerDualSignal.fiveMinDirection === 'bullish'
+                        ? 'border-sky-500/35 bg-sky-950/20'
+                        : 'border-slate-700/80 bg-slate-900/60'
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-300">
+                    <Zap className="h-3.5 w-3.5 text-amber-300" />
+                    雙週期訊號
+                  </span>
+
+                  {/* 5分K方向徽章 */}
+                  <span
+                    className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                      winnerDualSignal.fiveMinDirection === 'bullish'
+                        ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                        : winnerDualSignal.fiveMinDirection === 'overheated'
+                          ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
+                          : winnerDualSignal.fiveMinDirection === 'weak'
+                            ? 'border-rose-400/60 bg-rose-500/25 text-rose-200'
+                            : 'border-slate-600/70 bg-slate-800/80 text-slate-300'
+                    }`}
+                  >
+                    {winnerDualSignal.fiveMinLabel}
+                  </span>
+
+                  {/* 最新1分K訊號徽章 */}
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                      winnerDualSignal.oneMinSignal === 'WEAKNESS_ALERT'
+                        ? 'border-rose-400/70 bg-rose-500/30 text-rose-100'
+                        : winnerDualSignal.oneMinSignal === 'PULLBACK_REBOUND' ||
+                            winnerDualSignal.oneMinSignal === 'BREAKOUT_VOLUME'
+                          ? 'border-emerald-400/70 bg-emerald-500/30 text-emerald-100'
+                          : 'border-slate-600/70 bg-slate-800/70 text-slate-300'
+                    }`}
+                  >
+                    {winnerDualSignal.oneMinSignal && (
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full animate-pulse ${
+                          winnerDualSignal.oneMinSignal === 'WEAKNESS_ALERT'
+                            ? 'bg-rose-300'
+                            : 'bg-emerald-300'
+                        }`}
+                      />
+                    )}
+                    {winnerDualSignal.oneMinLabel}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {winnerDualSignal.oneMinMessage ? (
+                    <span
+                      className={`font-semibold ${
+                        winnerDualSignal.oneMinSignal === 'WEAKNESS_ALERT'
+                          ? 'text-rose-200'
+                          : 'text-emerald-200'
+                      }`}
+                    >
+                      {winnerDualSignal.oneMinMessage}
+                    </span>
+                  ) : (
+                    <span className="text-[11px] text-slate-400">
+                      09:10–10:15 自動比對 10 秒快照（純本機運算）
+                    </span>
+                  )}
+                  <span className="rounded bg-slate-950/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                    快照 {winnerDualSignal.snapshotCount}/{MAX_SNAPSHOTS_PER_STOCK}
+                  </span>
+                </div>
+              </div>
+            )}
 
             {/* 核心價位四格卡 */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -1179,6 +1537,7 @@ export function DayTradeSniperTab() {
                   item.estVolRatio >= 1.0 &&
                   (quote?.volumeLots === null || quote?.volumeLots === undefined || quote.volumeLots >= 500);
                 const ampPass = item.intradayAmpPct !== null && item.intradayAmpPct >= 1.8;
+                const rowDualSig = dualSignalsMap[normalizeStockCode(candidate.code)];
 
                 return (
                   <div
@@ -1234,11 +1593,33 @@ export function DayTradeSniperTab() {
                         </span>
                       </div>
 
-                      <span
-                        className={`inline-flex w-fit items-center rounded-full border px-2.5 py-0.5 text-xs font-bold ${badgeClass}`}
-                      >
-                        {item.badgeText}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {rowDualSig &&
+                          (rowDualSig.oneMinSignal ||
+                            (item.status !== 'eliminated' && inGoldenWindow)) && (
+                            <span
+                              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                                rowDualSig.oneMinSignal === 'WEAKNESS_ALERT'
+                                  ? 'border-rose-400/60 bg-rose-500/20 text-rose-200'
+                                  : rowDualSig.oneMinSignal === 'PULLBACK_REBOUND' ||
+                                      rowDualSig.oneMinSignal === 'BREAKOUT_VOLUME'
+                                    ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                                    : rowDualSig.fiveMinDirection === 'bullish'
+                                      ? 'border-sky-400/40 bg-sky-500/15 text-sky-200'
+                                      : 'border-slate-700 bg-slate-800/80 text-slate-300'
+                              }`}
+                            >
+                              {rowDualSig.oneMinSignal
+                                ? rowDualSig.oneMinLabel
+                                : `${rowDualSig.fiveMinLabel}・${rowDualSig.oneMinLabel}`}
+                            </span>
+                          )}
+                        <span
+                          className={`inline-flex w-fit items-center rounded-full border px-2.5 py-0.5 text-xs font-bold ${badgeClass}`}
+                        >
+                          {item.badgeText}
+                        </span>
+                      </div>
                     </div>
 
                     <p className="mt-1.5 text-xs text-slate-300">{item.reason}</p>
