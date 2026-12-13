@@ -15,9 +15,11 @@ export const DEFAULT_FEE_DISCOUNT = 0.28; // 2.8 折 (0.1425% * 0.28)
 export const DEFAULT_MAX_PRICE = 200; // 單張股價上限（元），0 = 不限
 export const DEFAULT_MAX_LOSS_PER_TRADE_NTD = 3000; // 單筆最大可承受虧損（元）
 export const DEFAULT_MAX_STOPLOSS_DIST_PCT = 2.0; // 最大停損距離上限（%）
+export const DEFAULT_MIN_STOPLOSS_DIST_PCT = 0.5; // 最小停損距離下限（%）：太近代表停利空間不足以覆蓋成本（回測改進）
+export const DEFAULT_SCENARIO_B_ENABLED = false; // 劇本 B 預設只觀察、不參與勝出鎖定（回測勝率僅 10%）
 export const DEFAULT_MIN_EARLY_VOL_RATIO_PCT = 8.0; // 保留舊設定相容欄位
 export const MIN_INTRADAY_VOLUME_LOTS = 500; // 09:05 後當日累積成交量最低門檻（張）
-export const MIN_EST_VOL_RATIO = 1.0; // 動態預估全天量比最低門檻（倍）
+export const MIN_EST_VOL_RATIO = 2.0; // 動態預估全天量比最低門檻（倍）：回測顯示 1.0x→2.0x 勝率與期望值明顯改善
 export const MIN_INTRADAY_AMPLITUDE_PCT = 1.8; // 當日即時振幅最低門檻（%）
 
 export const STANDARD_FEE_RATE = 0.001425;
@@ -25,12 +27,15 @@ export const DAYTRADE_TAX_RATE = 0.0015; // 當沖證交稅減半 0.15%
 
 export const STORAGE_KEY_SNIPER_SETTINGS = 'tw_stock_daytrade_sniper_settings_v3';
 export const STORAGE_KEY_SNIPER_DISCIPLINE = 'tw_stock_daytrade_sniper_discipline_v1';
+export const STORAGE_KEY_SNIPER_HISTORY = 'tw_stock_daytrade_sniper_history_v1';
 
 export interface SniperSettings {
   feeDiscount: number;
   maxPrice: number; // 0 代表不限
   maxLossPerTradeNtd: number;
   maxStopLossDistPct: number;
+  minStopLossDistPct: number;
+  scenarioBEnabled: boolean;
   minEarlyVolRatioPct: number;
 }
 
@@ -39,6 +44,8 @@ export const DEFAULT_SNIPER_SETTINGS: SniperSettings = {
   maxPrice: DEFAULT_MAX_PRICE,
   maxLossPerTradeNtd: DEFAULT_MAX_LOSS_PER_TRADE_NTD,
   maxStopLossDistPct: DEFAULT_MAX_STOPLOSS_DIST_PCT,
+  minStopLossDistPct: DEFAULT_MIN_STOPLOSS_DIST_PCT,
+  scenarioBEnabled: DEFAULT_SCENARIO_B_ENABLED,
   minEarlyVolRatioPct: DEFAULT_MIN_EARLY_VOL_RATIO_PCT,
 };
 
@@ -112,6 +119,7 @@ export interface SniperRiskCalc {
 export type SniperVerdictStatus =
   | 'winner'
   | 'runner_up'
+  | 'watching'
   | 'eliminated'
   | 'waiting_quote';
 
@@ -408,6 +416,16 @@ export function loadSniperSettings(): SniperSettings {
       parsed.maxStopLossDistPct > 0
         ? Number(parsed.maxStopLossDistPct.toFixed(2))
         : DEFAULT_MAX_STOPLOSS_DIST_PCT;
+    const minStopLossDistPct =
+      typeof parsed.minStopLossDistPct === 'number' &&
+      Number.isFinite(parsed.minStopLossDistPct) &&
+      parsed.minStopLossDistPct >= 0
+        ? Number(parsed.minStopLossDistPct.toFixed(2))
+        : DEFAULT_MIN_STOPLOSS_DIST_PCT;
+    const scenarioBEnabled =
+      typeof parsed.scenarioBEnabled === 'boolean'
+        ? parsed.scenarioBEnabled
+        : DEFAULT_SCENARIO_B_ENABLED;
     const minEarlyVolRatioPct =
       typeof parsed.minEarlyVolRatioPct === 'number' &&
       Number.isFinite(parsed.minEarlyVolRatioPct) &&
@@ -420,6 +438,8 @@ export function loadSniperSettings(): SniperSettings {
       maxPrice,
       maxLossPerTradeNtd,
       maxStopLossDistPct,
+      minStopLossDistPct,
+      scenarioBEnabled,
       minEarlyVolRatioPct,
     };
   } catch {
@@ -471,6 +491,95 @@ export function saveDisciplineState(state: DisciplineState): void {
     window.localStorage.setItem(STORAGE_KEY_SNIPER_DISCIPLINE, JSON.stringify(state));
   } catch {
     // ignore storage quota errors
+  }
+}
+
+/**
+ * 當沖鎖定歷史紀錄（只存 App 自己的訊號，不記錄使用者實際交易或持股），
+ * 用來日後驗證策略勝率。存在 localStorage，不經後端。
+ */
+export interface SniperHistoryRecord {
+  dateKey: string; // 台北日期 YYYY-MM-DD
+  recordedAt: string; // 台北時間 HH:mm:ss
+  code: string;
+  name: string;
+  scenarioId: SniperScenarioId | null;
+  scenarioName: string | null;
+  entryLow: number | null;
+  entryHigh: number | null;
+  stopLoss: number;
+  takeProfit: number;
+  totalScore: number;
+  marketStatus: MarketClimateStatus | null;
+  marketLabel: string | null;
+  marketChangePct: number | null;
+}
+
+const MAX_HISTORY_RECORDS = 200;
+
+export function loadSniperHistory(): SniperHistoryRecord[] {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY_SNIPER_HISTORY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is SniperHistoryRecord =>
+        !!item &&
+        typeof item === 'object' &&
+        typeof (item as SniperHistoryRecord).dateKey === 'string' &&
+        typeof (item as SniperHistoryRecord).code === 'string'
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveSniperHistory(records: SniperHistoryRecord[]): void {
+  try {
+    window.localStorage.setItem(
+      STORAGE_KEY_SNIPER_HISTORY,
+      JSON.stringify(records.slice(0, MAX_HISTORY_RECORDS))
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+/** 同一天同一檔只保留一筆（更新為最新鎖定價位）；不同標的各自保留。回傳是否真的有變動。 */
+export function upsertSniperHistoryRecord(record: SniperHistoryRecord): {
+  records: SniperHistoryRecord[];
+  changed: boolean;
+} {
+  const existing = loadSniperHistory();
+  const idx = existing.findIndex(
+    (item) => item.dateKey === record.dateKey && item.code === record.code
+  );
+  if (idx >= 0) {
+    const prev = existing[idx];
+    const sameSignal =
+      prev.scenarioId === record.scenarioId &&
+      prev.entryLow === record.entryLow &&
+      prev.entryHigh === record.entryHigh &&
+      prev.stopLoss === record.stopLoss &&
+      prev.takeProfit === record.takeProfit &&
+      prev.marketStatus === record.marketStatus;
+    if (sameSignal) return { records: existing, changed: false };
+    const next = [...existing];
+    next[idx] = record;
+    saveSniperHistory(next);
+    return { records: next, changed: true };
+  }
+  const next = [record, ...existing].slice(0, MAX_HISTORY_RECORDS);
+  saveSniperHistory(next);
+  return { records: next, changed: true };
+}
+
+export function clearSniperHistory(): void {
+  try {
+    window.localStorage.removeItem(STORAGE_KEY_SNIPER_HISTORY);
+  } catch {
+    // ignore storage errors
   }
 }
 
@@ -927,9 +1036,11 @@ export function calculateDaytradeRisk(
  *    - 劇本 B（開高強勢守穩均價線）：open >= prevClose && low >= open * 0.995 && bias <= 1.2%，停損 = vwap，加分 +15
  * 3. 硬性風控與防牛皮淘汰濾網：
  *    - 最大停損距離過濾：stopLossDistPct > settings.maxStopLossDistPct
+ *    - 最小停損距離過濾：stopLossDistPct < settings.minStopLossDistPct（預設 0.5%，停利空間不足以覆蓋成本）
+ *    - 劇本 B 預設只觀察不參與勝出鎖定（settings.scenarioBEnabled 開啟才參與）
  *    - 單筆最大虧損過濾：maxLossNtd > settings.maxLossPerTradeNtd
  *    - 當日最低振幅過濾：intradayAmpPct = ((high - low) / prevClose) * 100 < 1.8%
- *    - 動態預估量比過濾（09:05 後）：當日累積 < 500 張 或 estVolRatio < 1.0
+ *    - 動態預估量比過濾（09:05 後）：當日累積 < 500 張 或 estVolRatio < 2.0
  * 4. 依 preScore + 劇本加分 排序，只鎖定最高分第 1 名；若皆未通過則回傳 winner = null
  */
 export function evaluateAt0905(
@@ -1111,7 +1222,30 @@ export function evaluateAt0905(
     const stopLossDistPct = Number((((currentPrice - stopLoss) / currentPrice) * 100).toFixed(2));
     const biasRadar = evaluateBiasRadar(currentPrice, vwap);
 
-    // 硬性濾網 1：最大停損距離過濾
+    // 硬性濾網 1a：最小停損距離過濾（停損貼均價太近，停利目標太小、被成本吃掉）
+    if (stopLossDistPct < settings.minStopLossDistPct) {
+      return {
+        candidate,
+        quote,
+        status: 'eliminated',
+        badgeText: '❌ 停損距離過小',
+        reason: `停損距離過小（${stopLossDistPct.toFixed(2)}% < ${settings.minStopLossDistPct.toFixed(2)}%），停利空間不足以覆蓋成本`,
+        biasPct,
+        biasRadar,
+        earlyVolRatioPct,
+        estVolRatio,
+        intradayAmpPct,
+        stopLossDistPct,
+        scenarioId,
+        scenarioName,
+        bonusScore: 0,
+        totalScore: candidate.preScore,
+        entryRange: null,
+        riskCalc,
+      };
+    }
+
+    // 硬性濾網 1b：最大停損距離過濾
     if (stopLossDistPct > settings.maxStopLossDistPct) {
       return {
         candidate,
@@ -1214,6 +1348,30 @@ export function evaluateAt0905(
     }
 
     const totalScore = Number((candidate.preScore + bonusScore).toFixed(1));
+
+    // 劇本 B 降級觀察：通過所有風控但預設不參與勝出鎖定（回測勝率僅 10%），
+    // 保留完整價位供觀察；到風控設定開啟 scenarioBEnabled 後才恢復參與。
+    if (scenarioId === 'B' && !settings.scenarioBEnabled) {
+      return {
+        candidate,
+        quote,
+        status: 'watching',
+        badgeText: '👀 劇本 B 觀察中',
+        reason: `符合${scenarioName}，但劇本 B 目前為觀察模式、不參與勝出鎖定（總分 ${totalScore}｜停損距 ${stopLossDistPct.toFixed(2)}%）`,
+        biasPct,
+        biasRadar,
+        earlyVolRatioPct,
+        estVolRatio,
+        intradayAmpPct,
+        stopLossDistPct,
+        scenarioId,
+        scenarioName,
+        bonusScore,
+        totalScore,
+        entryRange: biasRadar.entryRange,
+        riskCalc,
+      };
+    }
 
     return {
       candidate,
@@ -1354,7 +1512,7 @@ export function getDemoSniperData(): {
   ];
 
   const quotes: Record<string, SniperIntradayQuote> = {
-    // #1 緯創：開低 111.5 < 昨收 112.5，現價 114.0 > 昨收，vwap 113.0，振幅 3.11%，09:10 量 3,200 張 → 預估量比 1.57x → ✅ 勝出鎖定
+    // #1 緯創：開低 111.5 < 昨收 112.5，現價 114.0 > 昨收，vwap 113.0，振幅 3.11%，09:10 量 4,500 張 → 預估量比 2.20x → ✅ 勝出鎖定
     '3231': {
       code: '3231',
       open: 111.5,
@@ -1363,20 +1521,20 @@ export function getDemoSniperData(): {
       low: 111.0,
       vwap: 113.0,
       isApproxVwap: false,
-      volumeLots: 3200,
+      volumeLots: 4500,
       changePct: 1.33,
       prevClose: 112.5,
     },
-    // #2 仁寶：開高 38.5 >= 昨收 38.2，振幅 2.09%，09:10 量 3,100 張 → 預估量比 1.29x → ⏸️ 備選（分數次之）
+    // #2 仁寶：開高 38.5 >= 昨收 38.2，振幅 2.09%，09:10 量 5,200 張 → 預估量比 2.17x，劇本 B → 👀 觀察中（不參與鎖定）
     '2324': {
       code: '2324',
       open: 38.5,
       currentPrice: 38.8,
-      high: 39.0,
-      low: 38.2,
+      high: 39.2,
+      low: 38.4,
       vwap: 38.5,
       isApproxVwap: false,
-      volumeLots: 3100,
+      volumeLots: 5200,
       changePct: 1.57,
       prevClose: 38.2,
     },
@@ -1406,7 +1564,7 @@ export function getDemoSniperData(): {
       changePct: 1.3,
       prevClose: 53.8,
     },
-    // #5 鴻海：開高 181.0 >= 昨收 180.5，振幅 2.22%，但 09:10 僅 1,200 張 → 預估量比 0.52x (< 1.0x 量能萎縮淘汰)
+    // #5 鴻海：開高 181.0 >= 昨收 180.5，振幅 2.22%，但 09:10 僅 1,200 張 → 預估量比 0.52x (< 2.0x 量能萎縮淘汰)
     '2317': {
       code: '2317',
       open: 181.0,
