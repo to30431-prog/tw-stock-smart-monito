@@ -325,6 +325,19 @@ export function DayTradeSniperTab() {
     [candidates, quotesMap, settings, demoMode, demoPhase]
   );
 
+  // 劇本 C（逆勢強勢動能・咬一口就跑）觀察訊號：動能開盤 1–5 分鐘就衝，
+  // 不綁 09:10 解鎖、亂流期（09:00–09:04）也立即顯示觸發價與出場紀律
+  const scenarioCWatching = useMemo(
+    () => decision.evaluated.filter((item) => item.scenarioId === 'C' && item.status === 'watching'),
+    [decision.evaluated]
+  );
+
+  // 劇本 D（衝高回落／開低走低放空・咬一口就跑）觀察訊號：比照 C 即時顯示，不綁 09:10 解鎖
+  const scenarioDWatching = useMemo(
+    () => decision.evaluated.filter((item) => item.scenarioId === 'D' && item.status === 'watching'),
+    [decision.evaluated]
+  );
+
   // Demo 模式預設模擬 09:10 已解鎖狀態（並支援切換檢視 09:05 觀察期）
   const displayClock: TacticalClockState = useMemo(() => {
     if (!demoMode) return clock;
@@ -864,7 +877,8 @@ export function DayTradeSniperTab() {
             {settings.maxLossPerTradeNtd.toLocaleString('zh-TW')}｜停損距{' '}
             {settings.minStopLossDistPct}%~{settings.maxStopLossDistPct}%｜預估量比 ≥
             {MIN_EST_VOL_RATIO.toFixed(1)}x（≥{MIN_INTRADAY_VOLUME_LOTS}張）｜振幅 ≥1.8%｜劇本 B{' '}
-            {settings.scenarioBEnabled ? '參與鎖定' : '觀察中'}
+            {settings.scenarioBEnabled ? '參與鎖定' : '觀察中'}｜劇本 C 逆勢強勢動能觀察中（咬一口就跑）｜劇本 D
+            衝高回落／開低走低放空觀察中（咬一口就跑，放空風險較高）
           </span>
           {!fugleConfigured && !demoMode && (
             <span className="font-semibold text-amber-300">
@@ -1088,6 +1102,47 @@ export function DayTradeSniperTab() {
                 大盤處於明顯空方賣壓，即便個股符合劇本也極易遭大盤拖累假突破。進場卡已硬性鎖定（不顯示掛單價），今日空手觀望，切勿硬做多！
               </p>
             </div>
+          </div>
+        )}
+
+        {scenarioCWatching.length > 0 && (
+          <div className="mb-4 space-y-2">
+            {scenarioCWatching.map((item) => (
+              <div
+                key={item.candidate.code}
+                className="rounded-xl border-2 border-violet-400/70 bg-violet-950/50 p-3.5 text-violet-100"
+              >
+                <p className="text-sm font-black text-violet-200">
+                  👀 劇本 C 觀察中｜逆勢強勢動能・咬一口就跑：{item.candidate.code}{' '}
+                  {item.candidate.name} 觸發價 {formatPrice(item.quote?.currentPrice ?? null)}
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-violet-100/90">{item.reason}</p>
+                <p className="mt-1 text-[11px] text-violet-200/70">
+                  觀察模式・累積樣本驗證中，不參與勝出鎖定；訊號開盤即時顯示，不等 09:10 解鎖。
+                </p>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {scenarioDWatching.length > 0 && (
+          <div className="mb-4 space-y-2">
+            {scenarioDWatching.map((item) => (
+              <div
+                key={item.candidate.code}
+                className="rounded-xl border-2 border-green-400/70 bg-green-950/50 p-3.5 text-green-100"
+              >
+                <p className="text-sm font-black text-green-200">
+                  {item.badgeText}：{item.candidate.code} {item.candidate.name} 觸發價{' '}
+                  {formatPrice(item.quote?.currentPrice ?? null)}
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-green-100/90">{item.reason}</p>
+                <p className="mt-1 text-[11px] text-green-200/70">
+                  觀察模式・累積樣本驗證中，不參與勝出鎖定；訊號開盤即時顯示，不等 09:10
+                  解鎖。放空須確認券源、當天必須買回不能留倉。
+                </p>
+              </div>
+            ))}
           </div>
         )}
 
@@ -1565,7 +1620,7 @@ export function DayTradeSniperTab() {
                 ? '尚未取得盤前 Top 5 候選股。請點擊上方「重掃 Top 5」或開啟「模擬 09:05 測試」檢視流程。'
                 : !decision.hasQuotes
                   ? '已取得盤前 Top 5 名單，等待開盤後富果即時報價回傳即可自動判定。'
-                  : '盤前 Top 5 標的目前皆未同時通過劇本 A 與實戰風控濾網（量比／停損距離／單筆風險／振幅），劇本 B 為觀察模式不參與鎖定，空手也是一種頂級紀律。'}
+                  : '盤前 Top 5 標的目前皆未同時通過劇本 A 與實戰風控濾網（量比／停損距離／單筆風險／振幅），劇本 B/C/D 為觀察模式不參與鎖定（劇本 C/D 訊號會即時顯示在上方橫幅），空手也是一種頂級紀律。'}
             </p>
           </div>
         )}
@@ -1606,7 +1661,9 @@ export function DayTradeSniperTab() {
                     : item.status === 'runner_up'
                       ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
                       : item.status === 'watching'
-                        ? 'border-violet-500/40 bg-violet-500/15 text-violet-300'
+                        ? item.scenarioId === 'D'
+                          ? 'border-green-500/40 bg-green-500/15 text-green-300'
+                          : 'border-violet-500/40 bg-violet-500/15 text-violet-300'
                       : item.status === 'waiting_quote'
                         ? 'border-slate-700 bg-slate-800/70 text-slate-300'
                         : 'border-rose-500/40 bg-rose-500/15 text-rose-300';
@@ -1704,6 +1761,34 @@ export function DayTradeSniperTab() {
                     </div>
 
                     <p className="mt-1.5 text-xs text-slate-300">{item.reason}</p>
+                    {item.status === 'watching' && item.riskCalc && item.entryRange && (
+                      <p
+                        className={`mt-1 font-mono text-[11px] font-semibold ${
+                          item.scenarioId === 'D' ? 'text-green-300' : 'text-violet-300'
+                        }`}
+                      >
+                        {item.scenarioId === 'D' ? (
+                          <>
+                            放空區間 {formatPrice(item.entryRange.low)} ~{' '}
+                            {formatPrice(item.entryRange.high)}（低於{' '}
+                            {formatPrice(item.entryRange.low * 0.997)} 不追殺）｜回補停利{' '}
+                            {formatPrice(item.riskCalc.takeProfit)}（扣成本淨利約 +NT${' '}
+                            {item.riskCalc.estNetProfitNtd.toLocaleString('zh-TW')}/張）｜停損{' '}
+                            {formatPrice(item.riskCalc.stopLoss)}（最大虧損約 -NT${' '}
+                            {item.riskCalc.maxLossNtd.toLocaleString('zh-TW')}/張）
+                          </>
+                        ) : (
+                          <>
+                            進場區間 {formatPrice(item.entryRange.low)} ~{' '}
+                            {formatPrice(item.entryRange.high)}（不追價上限{' '}
+                            {formatPrice(item.entryRange.high)}）｜停利{' '}
+                            {formatPrice(item.riskCalc.takeProfit)}（扣成本淨利約 +NT${' '}
+                            {item.riskCalc.estNetProfitNtd.toLocaleString('zh-TW')}/張）｜停損{' '}
+                            {formatPrice(item.riskCalc.stopLoss)}
+                          </>
+                        )}
+                      </p>
+                    )}
 
                     <div className="mt-2.5 grid grid-cols-3 gap-2 rounded-xl bg-slate-950/60 px-3 py-2 text-[11px] sm:grid-cols-6">
                       <div>
