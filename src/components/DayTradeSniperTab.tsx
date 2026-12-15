@@ -43,6 +43,7 @@ import {
   fetchSniperFugleQuotes,
   getDemoSniperData,
   getTacticalClockState,
+  insertSniperHistoryRecordIfAbsent,
   isAfter1015Taipei,
   loadDisciplineState,
   loadSniperHistory,
@@ -687,6 +688,49 @@ export function DayTradeSniperTab() {
     });
     if (changed) setHistoryRecords(records);
   }, [demoMode, winner, displayClock.phase, displayClock.taipeiDateKey, displayClock.taipeiTimeText, marketClimate]);
+
+  // 劇本 C／D 歷史紀錄：觀察模式也要累積樣本驗證，第一次觸發就存觸發價位，
+  // 之後不覆蓋；開盤亂流期（09:00–09:04）觸發的也算。模擬模式不記錄。
+  useEffect(() => {
+    if (demoMode) return;
+    if (
+      displayClock.phase !== 'turbulence' &&
+      displayClock.phase !== 'radar_watch' &&
+      displayClock.phase !== 'golden'
+    ) {
+      return;
+    }
+    let latestRecords: SniperHistoryRecord[] | null = null;
+    for (const item of [...scenarioCWatching, ...scenarioDWatching]) {
+      if (!item.riskCalc) continue;
+      const { records, changed } = insertSniperHistoryRecordIfAbsent({
+        dateKey: displayClock.taipeiDateKey,
+        recordedAt: displayClock.taipeiTimeText,
+        code: item.candidate.code,
+        name: item.candidate.name,
+        scenarioId: item.scenarioId,
+        scenarioName: item.scenarioName,
+        entryLow: item.entryRange?.low ?? null,
+        entryHigh: item.entryRange?.high ?? null,
+        stopLoss: item.riskCalc.stopLoss,
+        takeProfit: item.riskCalc.takeProfit,
+        totalScore: item.totalScore,
+        marketStatus: marketClimate?.status ?? null,
+        marketLabel: marketClimate?.label ?? null,
+        marketChangePct: marketClimate?.changePct ?? null,
+      });
+      if (changed) latestRecords = records;
+    }
+    if (latestRecords) setHistoryRecords(latestRecords);
+  }, [
+    demoMode,
+    scenarioCWatching,
+    scenarioDWatching,
+    displayClock.phase,
+    displayClock.taipeiDateKey,
+    displayClock.taipeiTimeText,
+    marketClimate,
+  ]);
 
   return (
     <div className="space-y-4">

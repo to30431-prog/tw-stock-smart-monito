@@ -555,14 +555,17 @@ export function saveSniperHistory(records: SniperHistoryRecord[]): void {
   }
 }
 
-/** 同一天同一檔只保留一筆（更新為最新鎖定價位）；不同標的各自保留。回傳是否真的有變動。 */
+/** 同一天同一檔同一劇本只保留一筆（更新為最新鎖定價位）；不同標的、不同劇本各自保留。回傳是否真的有變動。 */
 export function upsertSniperHistoryRecord(record: SniperHistoryRecord): {
   records: SniperHistoryRecord[];
   changed: boolean;
 } {
   const existing = loadSniperHistory();
   const idx = existing.findIndex(
-    (item) => item.dateKey === record.dateKey && item.code === record.code
+    (item) =>
+      item.dateKey === record.dateKey &&
+      item.code === record.code &&
+      item.scenarioId === record.scenarioId
   );
   if (idx >= 0) {
     const prev = existing[idx];
@@ -579,6 +582,28 @@ export function upsertSniperHistoryRecord(record: SniperHistoryRecord): {
     saveSniperHistory(next);
     return { records: next, changed: true };
   }
+  const next = [record, ...existing].slice(0, MAX_HISTORY_RECORDS);
+  saveSniperHistory(next);
+  return { records: next, changed: true };
+}
+
+/**
+ * 劇本 C／D 觀察訊號只記第一次觸發的價位：咬一口就跑的樣本要用觸發當下
+ * 的進場區間驗證，之後價格移動不能覆蓋，否則會把樣本改成事後價格。
+ * 同一天同一檔同一劇本已存在就不動；先觸發 C、後觸發 D 會各留一筆。
+ */
+export function insertSniperHistoryRecordIfAbsent(record: SniperHistoryRecord): {
+  records: SniperHistoryRecord[];
+  changed: boolean;
+} {
+  const existing = loadSniperHistory();
+  const alreadyRecorded = existing.some(
+    (item) =>
+      item.dateKey === record.dateKey &&
+      item.code === record.code &&
+      item.scenarioId === record.scenarioId
+  );
+  if (alreadyRecorded) return { records: existing, changed: false };
   const next = [record, ...existing].slice(0, MAX_HISTORY_RECORDS);
   saveSniperHistory(next);
   return { records: next, changed: true };
