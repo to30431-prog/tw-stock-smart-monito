@@ -97,11 +97,16 @@ export interface MarketClimateInfo {
   label: string;
 }
 
-export type SniperScenarioId = 'A' | 'B' | 'C';
+export type SniperScenarioId = 'A' | 'B' | 'C' | 'D';
 
 // 劇本 C（逆勢強勢動能・咬一口就跑）固定參數：觀察模式，累積樣本驗證中
 export const SCENARIO_C_TAKE_PROFIT_PCT = 1.5; // 快速停利 +1.5% 就走
 export const SCENARIO_C_MAX_STOP_DIST_PCT = 0.8; // 停損上限 -0.8%（或跌破均價，取較高者）
+
+// 劇本 D（衝高回落／開低走低放空・咬一口就跑）固定參數：觀察模式，累積樣本驗證中，放空風險較高
+export const SCENARIO_D_TAKE_PROFIT_PCT = 1.5; // 回補停利 -1.5% 就回補
+export const SCENARIO_D_MAX_STOP_DIST_PCT = 0.8; // 停損上限 +0.8%（或站回均價，取較低者）
+export const SCENARIO_D_MAX_NEGATIVE_BIAS_PCT = 2.2; // 防追殺：乖離低於 -2.2% 不給 D
 
 export interface SniperRiskCalc {
   entryPrice: number;
@@ -988,36 +993,57 @@ export function calculateDaytradeRisk(
   entryPrice: number,
   stopLoss: number,
   feeDiscount: number = DEFAULT_FEE_DISCOUNT,
-  takeProfitOverride?: number
+  takeProfitOverride?: number,
+  direction: 'long' | 'short' = 'long'
 ): SniperRiskCalc {
   const safeEntry = roundTwStockPrice(entryPrice);
   const safeStop = roundTwStockPrice(stopLoss);
-  const riskPerShare = Math.max(0, Number((safeEntry - safeStop).toFixed(2)));
-  // 劇本 C 用固定 +1.5% 快速停利覆寫；未傳入時維持原本 1:1.8 推算（不影響劇本 A/B）
+  const isShort = direction === 'short';
+  // 做多：停損在進場價下方；放空（劇本 D）：停損在放空價上方
+  const riskPerShare = Math.max(
+    0,
+    Number(((isShort ? safeStop - safeEntry : safeEntry - safeStop)).toFixed(2))
+  );
+  // 劇本 C/D 用固定 ±1.5% 快速停利覆寫；未傳入時維持原本 1:1.8 推算（不影響劇本 A/B）
   const rawTakeProfit =
-    takeProfitOverride !== undefined && takeProfitOverride > safeEntry
+    takeProfitOverride !== undefined &&
+    (isShort ? takeProfitOverride < safeEntry : takeProfitOverride > safeEntry)
       ? takeProfitOverride
-      : safeEntry + riskPerShare * 1.8;
+      : isShort
+        ? safeEntry - riskPerShare * 1.8
+        : safeEntry + riskPerShare * 1.8;
   const takeProfit = roundTwStockPrice(rawTakeProfit);
-  const rewardPerShare = Math.max(0, Number((takeProfit - safeEntry).toFixed(2)));
+  const rewardPerShare = Math.max(
+    0,
+    Number(((isShort ? safeEntry - takeProfit : takeProfit - safeEntry)).toFixed(2))
+  );
   const stopLossDistPct =
-    safeEntry > 0 ? Number((((safeEntry - safeStop) / safeEntry) * 100).toFixed(2)) : 0;
+    safeEntry > 0 ? Number(((riskPerShare / safeEntry) * 100).toFixed(2)) : 0;
 
-  const buyAmount = safeEntry * 1000;
-  const stopSellAmount = safeStop * 1000;
-  const tpSellAmount = takeProfit * 1000;
+  const entryAmount = safeEntry * 1000;
+  const stopAmount = safeStop * 1000;
+  const tpAmount = takeProfit * 1000;
 
-  const buyFeeNtd = Math.round(buyAmount * STANDARD_FEE_RATE * feeDiscount);
-  const sellFeeNtd = Math.round(stopSellAmount * STANDARD_FEE_RATE * feeDiscount);
-  const taxNtd = Math.round(stopSellAmount * DAYTRADE_TAX_RATE);
+  // 做多：買進費（進場）+ 賣出費/稅（停損賣出）；放空：賣出費/稅（放空，稅基為賣出金額）+ 買回費（停損回補）
+  const buyFeeNtd = Math.round(
+    (isShort ? stopAmount : entryAmount) * STANDARD_FEE_RATE * feeDiscount
+  );
+  const sellFeeNtd = Math.round(
+    (isShort ? entryAmount : stopAmount) * STANDARD_FEE_RATE * feeDiscount
+  );
+  const taxNtd = Math.round((isShort ? entryAmount : stopAmount) * DAYTRADE_TAX_RATE);
   const totalFeeTaxNtd = buyFeeNtd + sellFeeNtd + taxNtd;
 
   const priceLossNtd = Math.round(riskPerShare * 1000);
   const maxLossNtd = priceLossNtd + totalFeeTaxNtd;
 
-  const tpSellFeeNtd = Math.round(tpSellAmount * STANDARD_FEE_RATE * feeDiscount);
-  const tpTaxNtd = Math.round(tpSellAmount * DAYTRADE_TAX_RATE);
-  const estNetProfitNtd = Math.round(rewardPerShare * 1000) - (buyFeeNtd + tpSellFeeNtd + tpTaxNtd);
+  const tpFeeNtd = Math.round(tpAmount * STANDARD_FEE_RATE * feeDiscount);
+  const tpTaxNtd = Math.round((isShort ? entryAmount : tpAmount) * DAYTRADE_TAX_RATE);
+  const estNetProfitNtd =
+    Math.round(rewardPerShare * 1000) -
+    (isShort
+      ? sellFeeNtd + tpFeeNtd + tpTaxNtd
+      : buyFeeNtd + tpFeeNtd + tpTaxNtd);
 
   return {
     entryPrice: safeEntry,
@@ -1040,12 +1066,17 @@ export function calculateDaytradeRisk(
 /**
  * 09:05 單一標的決策與淘汰引擎（Top 5 + 實戰硬性風控與防牛皮濾網）：
  * 1. 紅燈淘汰：跌破均價轉弱 / 乖離 > 2.2% 禁止追高
- * 2. 三大進場劇本（判定順序 A → C → B）：
+ * 2. 四大進場劇本（判定順序 A → C → D → B）：
  *    - 劇本 A（開低洗盤翻紅＋站穩昨收）：open < prevClose && currentPrice > prevClose && currentPrice >= vwap，停損 = Math.min(prevClose, vwap)，加分 +20
  *    - 劇本 C（逆勢強勢動能・咬一口就跑，觀察模式）：前日強勢（dayChangePct >= 3，或 >= 1.5 且昨收距昨高 1% 內）
  *      && 開盤不弱（open >= prevClose * 0.995）&& 站上均價往上攻（currentPrice >= vwap && currentPrice > open）
  *      && 爆量（estVolRatio >= 2.0）；停利固定 +1.5%、停損 = max(vwap, 現價 * 0.992)，加分 +18。
  *      動能開盤 1–5 分鐘就衝，C 不綁 09:10 解鎖：評估被呼叫、條件成立就立即顯示觀察訊號與觸發價。
+ *    - 劇本 D（衝高回落／開低走低放空・咬一口就跑，觀察模式）：爆量（estVolRatio >= 2.0）
+ *      && 跌破均價與開盤價（currentPrice < vwap && currentPrice < open）&& 乖離 >= -2.2%（防追殺），
+ *      且 D1 早盤高點 >= 昨收 * 1.02 或 D2 開盤 < 昨收 * 0.995；回補停利固定 -1.5%、
+ *      停損 = min(vwap, 現價 * 1.008)，加分 +16。比照 C 即時顯示，不綁 09:10 解鎖；
+ *      放空須確認券源、當天必須買回不能留倉，風險較高。
  *    - 劇本 B（開高強勢守穩均價線）：open >= prevClose && low >= open * 0.995 && bias <= 1.2%，停損 = vwap，加分 +15
  * 3. 硬性風控與防牛皮淘汰濾網：
  *    - 最大停損距離過濾：stopLossDistPct > settings.maxStopLossDistPct
@@ -1132,12 +1163,28 @@ export function evaluateAt0905(
 
     hasQuotes = true;
     const { currentPrice, open, low, vwap } = quote;
+    const high = quote.high;
     const prevClose = refPrevClose > 0 ? refPrevClose : open;
     const bias = (currentPrice - vwap) / vwap;
     const biasPct = Number((bias * 100).toFixed(2));
 
-    // 1. 紅燈淘汰
-    if (currentPrice < vwap) {
+    // 劇本 D 前置判定（須在「跌破均價淘汰」紅燈之前，否則放空訊號會被紅燈擋掉）：
+    // 爆量 + 跌破均價與開盤價 + 乖離 >= -2.2% 防追殺，且 D1 衝高回落或 D2 開低走低
+    const volBurst = estVolRatio !== null && estVolRatio >= MIN_EST_VOL_RATIO;
+    const scenarioDType: 'D1' | 'D2' | null =
+      volBurst &&
+      currentPrice < vwap &&
+      currentPrice < open &&
+      biasPct >= -SCENARIO_D_MAX_NEGATIVE_BIAS_PCT
+        ? high !== null && high >= prevClose * 1.02
+          ? 'D1'
+          : open < prevClose * 0.995
+            ? 'D2'
+            : null
+        : null;
+
+    // 1. 紅燈淘汰（符合劇本 D 放空條件者豁免跌破均價淘汰，改走劇本 D 觀察）
+    if (currentPrice < vwap && !scenarioDType) {
       return {
         candidate,
         quote,
@@ -1181,7 +1228,7 @@ export function evaluateAt0905(
       };
     }
 
-    // 2. 三大進場劇本（判定順序 A → C → B）
+    // 2. 四大進場劇本（判定順序 A → C → D → B；做多動能與放空條件互斥）
     let scenarioId: SniperScenarioId | null = null;
     let scenarioName: string | null = null;
     let stopLoss = 0;
@@ -1216,6 +1263,16 @@ export function evaluateAt0905(
       scenarioName = '劇本 C｜逆勢強勢動能・咬一口就跑';
       stopLoss = Math.max(vwap, currentPrice * (1 - SCENARIO_C_MAX_STOP_DIST_PCT / 100));
       bonusScore = 18;
+    }
+    // 劇本 D：衝高回落／開低走低放空・咬一口就跑（觀察模式，不參與勝出鎖定）
+    else if (scenarioDType) {
+      scenarioId = 'D';
+      scenarioName =
+        scenarioDType === 'D1'
+          ? '劇本 D｜衝高回落放空・咬一口就跑'
+          : '劇本 D｜開低走低放空・咬一口就跑';
+      stopLoss = Math.min(vwap, currentPrice * (1 + SCENARIO_D_MAX_STOP_DIST_PCT / 100));
+      bonusScore = 16;
     }
     // 劇本 B：開高強勢守穩均價線
     else if (open >= prevClose && low >= open * 0.995 && bias <= 0.012) {
@@ -1255,6 +1312,7 @@ export function evaluateAt0905(
 
     // 計算風報比與硬性實戰風控濾網
     // 劇本 C：停利固定 +1.5% 快速出場；進場區間現價 -0.3%～現價，現價即不追價上限
+    // 劇本 D：回補停利固定 -1.5%；放空區間現價～現價 +0.3%，低於現價 -0.3% 不追殺
     const riskCalc =
       scenarioId === 'C'
         ? calculateDaytradeRisk(
@@ -1263,19 +1321,33 @@ export function evaluateAt0905(
             settings.feeDiscount,
             currentPrice * (1 + SCENARIO_C_TAKE_PROFIT_PCT / 100)
           )
-        : calculateDaytradeRisk(currentPrice, stopLoss, settings.feeDiscount);
-    const stopLossDistPct = Number((((currentPrice - stopLoss) / currentPrice) * 100).toFixed(2));
-    const biasRadar = evaluateBiasRadar(currentPrice, vwap);
-    const scenarioCEntryRange =
+        : scenarioId === 'D'
+          ? calculateDaytradeRisk(
+              currentPrice,
+              stopLoss,
+              settings.feeDiscount,
+              currentPrice * (1 - SCENARIO_D_TAKE_PROFIT_PCT / 100),
+              'short'
+            )
+          : calculateDaytradeRisk(currentPrice, stopLoss, settings.feeDiscount);
+    const stopLossDistPct = riskCalc.stopLossDistPct;
+    // 乖離雷達是做多視角（貼近均價承接），劇本 D 放空不適用，避免誤導標籤
+    const biasRadar = scenarioId === 'D' ? null : evaluateBiasRadar(currentPrice, vwap);
+    const scenarioEntryRange =
       scenarioId === 'C'
         ? {
             low: roundTwStockPrice(currentPrice * 0.997),
             high: roundTwStockPrice(currentPrice),
           }
-        : null;
+        : scenarioId === 'D'
+          ? {
+              low: roundTwStockPrice(currentPrice),
+              high: roundTwStockPrice(currentPrice * 1.003),
+            }
+          : null;
 
     // 硬性濾網 1a：最小停損距離過濾（停損貼均價太近，停利目標太小、被成本吃掉）
-    if (scenarioId !== 'C' && stopLossDistPct < settings.minStopLossDistPct) {
+    if (scenarioId !== 'C' && scenarioId !== 'D' && stopLossDistPct < settings.minStopLossDistPct) {
       return {
         candidate,
         quote,
@@ -1344,7 +1416,7 @@ export function evaluateAt0905(
     }
 
     // 硬性濾網 3：當日最低振幅過濾（防牛皮無肉可吃）
-    if (scenarioId !== 'C' && intradayAmpPct !== null && intradayAmpPct < MIN_INTRADAY_AMPLITUDE_PCT) {
+    if (scenarioId !== 'C' && scenarioId !== 'D' && intradayAmpPct !== null && intradayAmpPct < MIN_INTRADAY_AMPLITUDE_PCT) {
       return {
         candidate,
         quote,
@@ -1412,7 +1484,7 @@ export function evaluateAt0905(
         reason:
           `觸發價 ${roundTwStockPrice(currentPrice)}（前日 ${candidate.dayChangePct >= 0 ? '+' : ''}${candidate.dayChangePct.toFixed(2)}%｜預估量比 ${estVolRatio?.toFixed(2) ?? '—'}x` +
           `${earlyVolRatioPct !== null ? `｜早盤量佔昨量 ${earlyVolRatioPct.toFixed(1)}%` : ''}｜總分 ${totalScore}）。` +
-          `進場區間 ${scenarioCEntryRange?.low} ~ ${scenarioCEntryRange?.high}（不追價上限 ${scenarioCEntryRange?.high}），` +
+          `進場區間 ${scenarioEntryRange?.low} ~ ${scenarioEntryRange?.high}（不追價上限 ${scenarioEntryRange?.high}），` +
           `停利 ${riskCalc.takeProfit}（+1.5% 就走，扣成本淨利約 +NT$ ${riskCalc.estNetProfitNtd.toLocaleString('zh-TW')}/張），` +
           `停損 ${riskCalc.stopLoss}（跌破均價就走），20 分鐘沒續攻就走。觀察模式不參與鎖定，累積樣本驗證中。`,
         biasPct,
@@ -1425,7 +1497,43 @@ export function evaluateAt0905(
         scenarioName,
         bonusScore,
         totalScore,
-        entryRange: scenarioCEntryRange,
+        entryRange: scenarioEntryRange,
+        riskCalc,
+      };
+    }
+
+    // 劇本 D 觀察模式：通過風控也只顯示放空觀察訊號、不參與勝出鎖定（累積樣本驗證中），
+    // 不影響劇本 A/C 與逆風硬鎖定；訊號即時顯示觸發價，不等 09:10 解鎖。放空風險較高。
+    if (scenarioId === 'D') {
+      const nearDayLow = low > 0 && currentPrice <= low * 1.003;
+      return {
+        candidate,
+        quote,
+        status: 'watching',
+        badgeText:
+          scenarioDType === 'D1'
+            ? '👀 劇本 D 觀察中｜衝高回落放空・咬一口就跑'
+            : '👀 劇本 D 觀察中｜開低走低放空・咬一口就跑',
+        reason:
+          `觸發價 ${roundTwStockPrice(currentPrice)}（早盤高 ${high ?? '—'}｜均價 ${vwap}｜乖離 ${biasPct.toFixed(2)}%｜預估量比 ${estVolRatio?.toFixed(2) ?? '—'}x` +
+          `${earlyVolRatioPct !== null ? `｜早盤量佔昨量 ${earlyVolRatioPct.toFixed(1)}%` : ''}｜總分 ${totalScore}）。` +
+          `放空區間 ${scenarioEntryRange?.low} ~ ${scenarioEntryRange?.high}（低於 ${roundTwStockPrice(currentPrice * 0.997)} 不追殺），` +
+          `回補停利 ${riskCalc.takeProfit}（跌 1.5% 就回補，扣成本淨利約 +NT$ ${riskCalc.estNetProfitNtd.toLocaleString('zh-TW')}/張），` +
+          `停損 ${riskCalc.stopLoss}（站回均價就走，最大虧損約 -NT$ ${riskCalc.maxLossNtd.toLocaleString('zh-TW')}/張），` +
+          `20 分鐘沒續跌就回補。當天必須買回不能留倉、需先確認券源。` +
+          `${nearDayLow ? '⚠ 現價已接近當日低點，追殺容易被反彈巴，宜等反彈再評估。' : ''}` +
+          `觀察模式不參與鎖定，累積樣本驗證中，放空風險較高。`,
+        biasPct,
+        biasRadar,
+        earlyVolRatioPct,
+        estVolRatio,
+        intradayAmpPct,
+        stopLossDistPct,
+        scenarioId,
+        scenarioName,
+        bonusScore,
+        totalScore,
+        entryRange: scenarioEntryRange,
         riskCalc,
       };
     }
@@ -1449,7 +1557,7 @@ export function evaluateAt0905(
         scenarioName,
         bonusScore,
         totalScore,
-        entryRange: biasRadar.entryRange,
+        entryRange: biasRadar?.entryRange ?? null,
         riskCalc,
       };
     }
@@ -1470,7 +1578,7 @@ export function evaluateAt0905(
       scenarioName,
       bonusScore,
       totalScore,
-      entryRange: biasRadar.entryRange,
+      entryRange: biasRadar?.entryRange ?? null,
       riskCalc,
     };
   });
@@ -1509,7 +1617,7 @@ export function evaluateAt0905(
  * - #2 合勤控（模擬）(44.65元)：前日 +7.46%、開平盤逆勢爆量衝 → 👀 劇本 C 觀察中（咬一口就跑）
  * - #3 長榮 (188元)：劇本 A 但停損距離 2.66% > 2.0% → ❌ 停損距離過大
  * - #4 英業達 (54.5元)：劇本 B 但早盤量能僅佔昨量 4.6% < 8.0% → ❌ 早盤量能不足
- * - #5 鴻海 (178元)：跌破日內均價轉弱 → ❌ 跌破均價淘汰
+ * - #5 台玻（模擬）(56.9元)：早盤衝 60.5 後跌破均價與開盤價、爆量 → 👀 劇本 D 觀察中（衝高回落放空）
  */
 export function getDemoSniperData(): {
   scanDate: string;
@@ -1578,18 +1686,19 @@ export function getDemoSniperData(): {
       prevVolumeLots: 53000,
     },
     {
+      // 模擬標的：重演 2026-12-15 台玻早盤衝高回落情境（劇本 D1 放空觀察）
       rank: 5,
       market: 'TSE',
       marketLabel: '上市',
-      code: '2317',
-      name: '鴻海',
+      code: '1802',
+      name: '台玻（模擬）',
       preScore: 86,
-      prevClose: 180.5,
-      prevHigh: 183.0,
-      prevLow: 178.0,
-      dayChangePct: 1.98,
-      amountBillion: 112.6,
-      prevVolumeLots: 62400,
+      prevClose: 57.8,
+      prevHigh: 59.9,
+      prevLow: 57.5,
+      dayChangePct: -3.5,
+      amountBillion: 68.0,
+      prevVolumeLots: 120000,
     },
   ];
 
@@ -1646,18 +1755,19 @@ export function getDemoSniperData(): {
       changePct: 1.3,
       prevClose: 53.8,
     },
-    // #5 鴻海：開高 181.0 >= 昨收 180.5，振幅 2.22%，但 09:10 僅 1,200 張 → 預估量比 0.52x (< 2.0x 量能萎縮淘汰)
-    '2317': {
-      code: '2317',
-      open: 181.0,
-      currentPrice: 182.0,
-      high: 183.5,
-      low: 179.5,
-      vwap: 181.2,
+    // #5 台玻（模擬）：開 57.0、早盤衝 60.5（>= 昨收 57.8 * 1.02）、現價 56.9 跌破均價 57.95 與開盤價、
+    // 乖離 -1.81%（防追殺線內）、量 15,000 張預估量比 >3x → 👀 劇本 D1 衝高回落放空觀察中
+    '1802': {
+      code: '1802',
+      open: 57.0,
+      currentPrice: 56.9,
+      high: 60.5,
+      low: 56.45,
+      vwap: 57.95,
       isApproxVwap: false,
-      volumeLots: 1200,
-      changePct: 0.83,
-      prevClose: 180.5,
+      volumeLots: 15000,
+      changePct: -1.56,
+      prevClose: 57.8,
     },
   };
 
