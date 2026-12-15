@@ -97,7 +97,11 @@ export interface MarketClimateInfo {
   label: string;
 }
 
-export type SniperScenarioId = 'A' | 'B';
+export type SniperScenarioId = 'A' | 'B' | 'C';
+
+// 劇本 C（逆勢強勢動能・咬一口就跑）固定參數：觀察模式，累積樣本驗證中
+export const SCENARIO_C_TAKE_PROFIT_PCT = 1.5; // 快速停利 +1.5% 就走
+export const SCENARIO_C_MAX_STOP_DIST_PCT = 0.8; // 停損上限 -0.8%（或跌破均價，取較高者）
 
 export interface SniperRiskCalc {
   entryPrice: number;
@@ -983,12 +987,17 @@ export function evaluateBiasRadar(currentPrice: number, vwap: number): BiasRadar
 export function calculateDaytradeRisk(
   entryPrice: number,
   stopLoss: number,
-  feeDiscount: number = DEFAULT_FEE_DISCOUNT
+  feeDiscount: number = DEFAULT_FEE_DISCOUNT,
+  takeProfitOverride?: number
 ): SniperRiskCalc {
   const safeEntry = roundTwStockPrice(entryPrice);
   const safeStop = roundTwStockPrice(stopLoss);
   const riskPerShare = Math.max(0, Number((safeEntry - safeStop).toFixed(2)));
-  const rawTakeProfit = safeEntry + riskPerShare * 1.8;
+  // 劇本 C 用固定 +1.5% 快速停利覆寫；未傳入時維持原本 1:1.8 推算（不影響劇本 A/B）
+  const rawTakeProfit =
+    takeProfitOverride !== undefined && takeProfitOverride > safeEntry
+      ? takeProfitOverride
+      : safeEntry + riskPerShare * 1.8;
   const takeProfit = roundTwStockPrice(rawTakeProfit);
   const rewardPerShare = Math.max(0, Number((takeProfit - safeEntry).toFixed(2)));
   const stopLossDistPct =
@@ -1031,8 +1040,12 @@ export function calculateDaytradeRisk(
 /**
  * 09:05 單一標的決策與淘汰引擎（Top 5 + 實戰硬性風控與防牛皮濾網）：
  * 1. 紅燈淘汰：跌破均價轉弱 / 乖離 > 2.2% 禁止追高
- * 2. 兩大高勝率進場劇本：
+ * 2. 三大進場劇本（判定順序 A → C → B）：
  *    - 劇本 A（開低洗盤翻紅＋站穩昨收）：open < prevClose && currentPrice > prevClose && currentPrice >= vwap，停損 = Math.min(prevClose, vwap)，加分 +20
+ *    - 劇本 C（逆勢強勢動能・咬一口就跑，觀察模式）：前日強勢（dayChangePct >= 3，或 >= 1.5 且昨收距昨高 1% 內）
+ *      && 開盤不弱（open >= prevClose * 0.995）&& 站上均價往上攻（currentPrice >= vwap && currentPrice > open）
+ *      && 爆量（estVolRatio >= 2.0）；停利固定 +1.5%、停損 = max(vwap, 現價 * 0.992)，加分 +18。
+ *      動能開盤 1–5 分鐘就衝，C 不綁 09:10 解鎖：評估被呼叫、條件成立就立即顯示觀察訊號與觸發價。
  *    - 劇本 B（開高強勢守穩均價線）：open >= prevClose && low >= open * 0.995 && bias <= 1.2%，停損 = vwap，加分 +15
  * 3. 硬性風控與防牛皮淘汰濾網：
  *    - 最大停損距離過濾：stopLossDistPct > settings.maxStopLossDistPct
@@ -1168,11 +1181,27 @@ export function evaluateAt0905(
       };
     }
 
-    // 2. 兩大高勝率進場劇本
+    // 2. 三大進場劇本（判定順序 A → C → B）
     let scenarioId: SniperScenarioId | null = null;
     let scenarioName: string | null = null;
     let stopLoss = 0;
     let bonusScore = 0;
+
+    // 劇本 C 前置條件：前日強勢 + 開盤不弱 + 站上均價往上攻 + 爆量（缺一不可）
+    // 爆量用 estVolRatio >= MIN_EST_VOL_RATIO（2.0x）判定，earlyVolRatioPct 一併顯示供參考；
+    // 乖離 > 2.2% 已在上方紅燈淘汰，C 不會追到山頂。
+    const prevDayStrong =
+      candidate.dayChangePct >= 3 ||
+      (candidate.dayChangePct >= 1.5 &&
+        candidate.prevHigh > 0 &&
+        (candidate.prevHigh - prevClose) / prevClose <= 0.01);
+    const scenarioC =
+      prevDayStrong &&
+      open >= prevClose * 0.995 &&
+      currentPrice >= vwap &&
+      currentPrice > open &&
+      estVolRatio !== null &&
+      estVolRatio >= MIN_EST_VOL_RATIO;
 
     // 劇本 A：開低洗盤翻紅＋站穩昨收
     if (open < prevClose && currentPrice > prevClose && currentPrice >= vwap) {
@@ -1180,6 +1209,13 @@ export function evaluateAt0905(
       scenarioName = '劇本 A｜開低洗盤翻紅＋站穩昨收';
       stopLoss = Math.min(prevClose, vwap);
       bonusScore = 20;
+    }
+    // 劇本 C：逆勢強勢動能・咬一口就跑（觀察模式，不參與勝出鎖定）
+    else if (scenarioC) {
+      scenarioId = 'C';
+      scenarioName = '劇本 C｜逆勢強勢動能・咬一口就跑';
+      stopLoss = Math.max(vwap, currentPrice * (1 - SCENARIO_C_MAX_STOP_DIST_PCT / 100));
+      bonusScore = 18;
     }
     // 劇本 B：開高強勢守穩均價線
     else if (open >= prevClose && low >= open * 0.995 && bias <= 0.012) {
@@ -1218,12 +1254,28 @@ export function evaluateAt0905(
     }
 
     // 計算風報比與硬性實戰風控濾網
-    const riskCalc = calculateDaytradeRisk(currentPrice, stopLoss, settings.feeDiscount);
+    // 劇本 C：停利固定 +1.5% 快速出場；進場區間現價 -0.3%～現價，現價即不追價上限
+    const riskCalc =
+      scenarioId === 'C'
+        ? calculateDaytradeRisk(
+            currentPrice,
+            stopLoss,
+            settings.feeDiscount,
+            currentPrice * (1 + SCENARIO_C_TAKE_PROFIT_PCT / 100)
+          )
+        : calculateDaytradeRisk(currentPrice, stopLoss, settings.feeDiscount);
     const stopLossDistPct = Number((((currentPrice - stopLoss) / currentPrice) * 100).toFixed(2));
     const biasRadar = evaluateBiasRadar(currentPrice, vwap);
+    const scenarioCEntryRange =
+      scenarioId === 'C'
+        ? {
+            low: roundTwStockPrice(currentPrice * 0.997),
+            high: roundTwStockPrice(currentPrice),
+          }
+        : null;
 
     // 硬性濾網 1a：最小停損距離過濾（停損貼均價太近，停利目標太小、被成本吃掉）
-    if (stopLossDistPct < settings.minStopLossDistPct) {
+    if (scenarioId !== 'C' && stopLossDistPct < settings.minStopLossDistPct) {
       return {
         candidate,
         quote,
@@ -1292,7 +1344,7 @@ export function evaluateAt0905(
     }
 
     // 硬性濾網 3：當日最低振幅過濾（防牛皮無肉可吃）
-    if (intradayAmpPct !== null && intradayAmpPct < MIN_INTRADAY_AMPLITUDE_PCT) {
+    if (scenarioId !== 'C' && intradayAmpPct !== null && intradayAmpPct < MIN_INTRADAY_AMPLITUDE_PCT) {
       return {
         candidate,
         quote,
@@ -1348,6 +1400,35 @@ export function evaluateAt0905(
     }
 
     const totalScore = Number((candidate.preScore + bonusScore).toFixed(1));
+
+    // 劇本 C 觀察模式：通過風控也只顯示觀察訊號、不參與勝出鎖定（累積樣本驗證中），
+    // 不影響劇本 A 鎖定與逆風硬鎖定；訊號即時顯示觸發價，不等 09:10 解鎖。
+    if (scenarioId === 'C') {
+      return {
+        candidate,
+        quote,
+        status: 'watching',
+        badgeText: '👀 劇本 C 觀察中｜逆勢強勢動能・咬一口就跑',
+        reason:
+          `觸發價 ${roundTwStockPrice(currentPrice)}（前日 ${candidate.dayChangePct >= 0 ? '+' : ''}${candidate.dayChangePct.toFixed(2)}%｜預估量比 ${estVolRatio?.toFixed(2) ?? '—'}x` +
+          `${earlyVolRatioPct !== null ? `｜早盤量佔昨量 ${earlyVolRatioPct.toFixed(1)}%` : ''}｜總分 ${totalScore}）。` +
+          `進場區間 ${scenarioCEntryRange?.low} ~ ${scenarioCEntryRange?.high}（不追價上限 ${scenarioCEntryRange?.high}），` +
+          `停利 ${riskCalc.takeProfit}（+1.5% 就走，扣成本淨利約 +NT$ ${riskCalc.estNetProfitNtd.toLocaleString('zh-TW')}/張），` +
+          `停損 ${riskCalc.stopLoss}（跌破均價就走），20 分鐘沒續攻就走。觀察模式不參與鎖定，累積樣本驗證中。`,
+        biasPct,
+        biasRadar,
+        earlyVolRatioPct,
+        estVolRatio,
+        intradayAmpPct,
+        stopLossDistPct,
+        scenarioId,
+        scenarioName,
+        bonusScore,
+        totalScore,
+        entryRange: scenarioCEntryRange,
+        riskCalc,
+      };
+    }
 
     // 劇本 B 降級觀察：通過所有風控但預設不參與勝出鎖定（回測勝率僅 10%），
     // 保留完整價位供觀察；到風控設定開啟 scenarioBEnabled 後才恢復參與。
@@ -1425,7 +1506,7 @@ export function evaluateAt0905(
 /**
  * 模擬 09:05 測試模式 (Demo Mode) Top 5 擬真資料（皆 <= 200 元，涵蓋各項風控濾網）：
  * - #1 緯創 (114元)：劇本 A 達標，停損距 1.32%，最大虧損約 1,800 元，量能比 14.2% → ✅ 勝出鎖定
- * - #2 仁寶 (38.8元)：劇本 B 達標，量能比 11.5% → ⏸️ 備選（分數次之）
+ * - #2 合勤控（模擬）(44.65元)：前日 +7.46%、開平盤逆勢爆量衝 → 👀 劇本 C 觀察中（咬一口就跑）
  * - #3 長榮 (188元)：劇本 A 但停損距離 2.66% > 2.0% → ❌ 停損距離過大
  * - #4 英業達 (54.5元)：劇本 B 但早盤量能僅佔昨量 4.6% < 8.0% → ❌ 早盤量能不足
  * - #5 鴻海 (178元)：跌破日內均價轉弱 → ❌ 跌破均價淘汰
@@ -1454,18 +1535,19 @@ export function getDemoSniperData(): {
       prevVolumeLots: 55200,
     },
     {
+      // 模擬標的：重演 2026-12-15 合勤控逆勢強勢動能情境（劇本 C 觀察）
       rank: 2,
       market: 'TSE',
       marketLabel: '上市',
-      code: '2324',
-      name: '仁寶',
+      code: '3704',
+      name: '合勤控（模擬）',
       preScore: 92,
-      prevClose: 38.2,
-      prevHigh: 38.6,
-      prevLow: 37.5,
-      dayChangePct: 2.69,
-      amountBillion: 24.8,
-      prevVolumeLots: 64800,
+      prevClose: 43.2,
+      prevHigh: 43.8,
+      prevLow: 40.55,
+      dayChangePct: 7.46,
+      amountBillion: 12.2,
+      prevVolumeLots: 28654,
     },
     {
       rank: 3,
@@ -1525,18 +1607,18 @@ export function getDemoSniperData(): {
       changePct: 1.33,
       prevClose: 112.5,
     },
-    // #2 仁寶：開高 38.5 >= 昨收 38.2，振幅 2.09%，09:10 量 5,200 張 → 預估量比 2.17x，劇本 B → 👀 觀察中（不參與鎖定）
-    '2324': {
-      code: '2324',
-      open: 38.5,
-      currentPrice: 38.8,
-      high: 39.2,
-      low: 38.4,
-      vwap: 38.5,
+    // #2 合勤控（模擬）：開平盤 43.2、前日 +7.46%、現價 44.65 站上均價 44.0 往上攻、量 6,000 張預估量比 >5x → 👀 劇本 C 觀察中
+    '3704': {
+      code: '3704',
+      open: 43.2,
+      currentPrice: 44.65,
+      high: 44.8,
+      low: 43.0,
+      vwap: 44.0,
       isApproxVwap: false,
-      volumeLots: 5200,
-      changePct: 1.57,
-      prevClose: 38.2,
+      volumeLots: 6000,
+      changePct: 3.36,
+      prevClose: 43.2,
     },
     // #3 長榮：開低 182.0 < 昨收 183.0，急拉現價 188.0，stopLoss = 183.0 → 停損距 2.66% (> 2.0% 淘汰)
     '2603': {
