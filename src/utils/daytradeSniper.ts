@@ -1124,27 +1124,31 @@ export function evaluateAt0905(
     Math.max(1, Math.round(elapsedMinsOverride ?? getTaipeiElapsedMarketMinutes()))
   );
 
-  // 熱門遞補（2026-12-22 回測驗證）：盤前 Top 20 候選池，09:05 後依今日早盤量能選出
-  // 實際評估的 5 檔。預估量比 >= 1（今日量能節奏至少追平昨天）者依盤前排名優先，
-  // 不足 5 檔再以預估量比高者補滿；09:05 前維持盤前前 5，讓劇本 C/D 早盤即時觸發。
-  // 回測上限（全天量比事後挑）觸及 +1.5% 比率 61% -> 78.5%，早盤估計效果會打折。
+  // 熱門遞補（2026-12-22 回測＋使用者洞察）：盤前 Top 20 候選池，09:05 後依「開盤量能」
+  // 選出實際評估的 5 檔。當沖只咬早盤一下子，不需要預測全天量比，開盤量能大就是熱。
+  // 開盤量能強度 = 早盤量佔昨量%（封頂 15 分）+ 早盤成交金額億*2（封頂 10 分，顧流動性）
+  // + 盤前分數/20（同熱度時盤前型態好者優先）。09:05 前維持盤前前 5，劇本 C/D 即時觸發不受影響。
   const pool = candidates.slice(0, 20);
-  const estRatioOf = (candidate: PreMarketCandidate): number | null => {
+  const openingHeatOf = (candidate: PreMarketCandidate): number => {
     const quote = quotesMap[normalizeStockCode(candidate.code)] ?? null;
     const vol = quote?.volumeLots;
     if (candidate.prevVolumeLots <= 0 || vol === null || vol === undefined || !Number.isFinite(vol)) {
-      return null;
+      return -1;
     }
-    return ((vol / elapsedMins) * 270) / candidate.prevVolumeLots;
+    const earlySharePct = (vol / candidate.prevVolumeLots) * 100;
+    const price = quote?.currentPrice ?? candidate.prevClose;
+    const earlyAmountBillion = (vol * 1000 * price) / 1e8;
+    return (
+      Math.min(earlySharePct, 15) +
+      Math.min(earlyAmountBillion * 2, 10) +
+      candidate.preScore / 20
+    );
   };
   let activeCandidates = pool.slice(0, 5);
   if (elapsedMins >= 5 && pool.length > 5) {
-    const withRatio = pool.map((candidate) => ({ candidate, ratio: estRatioOf(candidate) }));
-    const hot = withRatio.filter((item) => item.ratio !== null && item.ratio >= 1);
-    const rest = withRatio
-      .filter((item) => !(item.ratio !== null && item.ratio >= 1))
-      .sort((a, b) => (b.ratio ?? -1) - (a.ratio ?? -1));
-    activeCandidates = [...hot, ...rest].slice(0, 5).map((item) => item.candidate);
+    activeCandidates = [...pool]
+      .sort((a, b) => openingHeatOf(b) - openingHeatOf(a))
+      .slice(0, 5);
   }
 
   const prelim: EvaluatedSniperCandidate[] = activeCandidates.map((candidate) => {

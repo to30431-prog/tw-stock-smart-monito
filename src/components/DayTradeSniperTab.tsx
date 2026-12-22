@@ -898,7 +898,7 @@ export function DayTradeSniperTab() {
         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-white/10 pt-2.5 text-[11px] opacity-85">
           <span>
             盤前掃描：{scanTime || '尚未載入'}
-            {totalQualified > 0 ? `（符合條件 ${totalQualified} 檔 → 候選池 20 檔，09:05 依今日量能遞補熱門 Top 5）` : ''}
+            {totalQualified > 0 ? `（符合條件 ${totalQualified} 檔 → 候選池 20 檔，09:05 依開盤量能遞補熱門 Top 5）` : ''}
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span>報價更新：{lastQuoteAt || '—'}</span>
