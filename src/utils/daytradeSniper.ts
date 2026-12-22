@@ -658,7 +658,7 @@ export async function fetchPreMarketTop5(
     }
 
     const rows = Array.isArray(raw.data) ? raw.data : [];
-    const normalized: PreMarketCandidate[] = rows.slice(0, 5).map((item, idx) => {
+    const normalized: PreMarketCandidate[] = rows.slice(0, 20).map((item, idx) => {
       const { market, marketLabel } = normalizeMarket(item.market);
       const code = normalizeStockCode(item.code);
       return {
@@ -911,7 +911,7 @@ export async function fetchSniperFugleQuotes(
     }
 
     const quotes: Record<string, SniperIntradayQuote> = {};
-    for (const c of candidates.slice(0, 5)) {
+    for (const c of candidates.slice(0, 20)) {
       const code = normalizeStockCode(c.code);
       const q = payload.quotes[code];
       if (!q) continue;
