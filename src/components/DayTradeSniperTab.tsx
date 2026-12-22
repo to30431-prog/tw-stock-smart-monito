@@ -799,7 +799,7 @@ export function DayTradeSniperTab() {
                   ? '模擬模式不需輪詢'
                   : after1015
                     ? '台北時間已逾 10:15，自動省流暫停輪詢'
-                    : '每 10 秒更新 Top 5 報價（大盤氣候獨立 60 秒快取）'
+                    : '每 10 秒更新候選池報價（大盤氣候獨立 60 秒快取）'
               }
               className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition disabled:opacity-45 ${
                 autoPoll && !demoMode && !after1015
@@ -840,7 +840,7 @@ export function DayTradeSniperTab() {
                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-950/60 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-sky-500/60 hover:text-white disabled:opacity-50"
               >
                 <Database className="h-3.5 w-3.5 text-sky-400" />
-                <span>重掃 Top 5</span>
+                <span>重掃候選池</span>
               </button>
             )}
 
@@ -898,7 +898,7 @@ export function DayTradeSniperTab() {
         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-white/10 pt-2.5 text-[11px] opacity-85">
           <span>
             盤前掃描：{scanTime || '尚未載入'}
-            {totalQualified > 0 ? `（符合條件 ${totalQualified} 檔 → Top 5）` : ''}
+            {totalQualified > 0 ? `（符合條件 ${totalQualified} 檔 → 候選池 20 檔，09:05 依今日量能遞補熱門 Top 5）` : ''}
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span>報價更新：{lastQuoteAt || '—'}</span>
@@ -1214,7 +1214,7 @@ export function DayTradeSniperTab() {
           <div className="flex flex-col items-center justify-center py-14 text-slate-400">
             <Loader2 className="mb-3 h-7 w-7 animate-spin text-sky-400" />
             <p className="text-sm font-medium">
-              正在並行掃描上市／上櫃最新行情並篩選盤前 Top 5 標的...
+              正在並行掃描上市／上櫃最新行情並篩選盤前候選池標的...
             </p>
           </div>
         ) : winner && winner.riskCalc && winner.quote ? (
@@ -1661,16 +1661,16 @@ export function DayTradeSniperTab() {
             </h3>
             <p className="mt-2 max-w-md text-xs leading-relaxed text-slate-400">
               {candidates.length === 0
-                ? '尚未取得盤前 Top 5 候選股。請點擊上方「重掃 Top 5」或開啟「模擬 09:05 測試」檢視流程。'
+                ? '尚未取得盤前候選池。請點擊上方「重掃候選池」或開啟「模擬 09:05 測試」檢視流程。'
                 : !decision.hasQuotes
-                  ? '已取得盤前 Top 5 名單，等待開盤後富果即時報價回傳即可自動判定。'
-                  : '盤前 Top 5 標的目前皆未同時通過劇本 A 與實戰風控濾網（量比／停損距離／單筆風險／振幅），劇本 B/C/D 為觀察模式不參與鎖定（劇本 C/D 訊號會即時顯示在上方橫幅），空手也是一種頂級紀律。'}
+                  ? '已取得盤前候選池名單，等待開盤後富果即時報價回傳即可自動判定。'
+                  : '熱門 Top 5 標的目前皆未同時通過劇本 A 與實戰風控濾網（量比／停損距離／單筆風險／振幅），劇本 B/C/D 為觀察模式不參與鎖定（劇本 C/D 訊號會即時顯示在上方橫幅），空手也是一種頂級紀律。'}
             </p>
           </div>
         )}
       </section>
 
-      {/* 3. 盤前 Top 5 淘汰明細（可折疊） */}
+      {/* 3. 熱門 Top 5 淘汰明細（候選池 20 遞補）（可折疊） */}
       <section className="overflow-hidden rounded-2xl border border-slate-800 bg-[#0d1321] shadow-lg">
         <button
           type="button"
@@ -1678,7 +1678,7 @@ export function DayTradeSniperTab() {
           className="flex w-full items-center justify-between px-4 py-3.5 text-left transition hover:bg-slate-800/40"
         >
           <div className="flex items-center gap-2.5">
-            <span className="text-sm font-bold text-white">盤前 Top 5 淘汰明細</span>
+            <span className="text-sm font-bold text-white">熱門 Top 5 淘汰明細（候選池 20 遞補）</span>
             <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-slate-300">
               {decision.evaluated.length} 檔
             </span>
@@ -1694,7 +1694,7 @@ export function DayTradeSniperTab() {
           <div className="divide-y divide-slate-800/80 border-t border-slate-800/80">
             {decision.evaluated.length === 0 ? (
               <div className="px-4 py-6 text-center text-xs text-slate-400">
-                目前無盤前 Top 5 資料
+                目前無盤前候選池資料
               </div>
             ) : (
               decision.evaluated.map((item) => {

@@ -44,6 +44,7 @@ const DEFAULT_MAX_PRICE = 200;
 const MIN_TRADE_VALUE = 500_000_000; // 5 億元
 const MIN_PREV_VOLUME_LOTS = 3000; // 昨日成交張數 >= 3,000 張（過濾無量股）
 const MIN_PREV_AMPLITUDE_PCT = 3.5; // 昨日日內振幅 >= 3.5%（聚焦波動足夠的活潑標的，過濾牛皮股）
+const POOL_SIZE = 20; // 盤前候選池 20 檔，09:05 再依今日早盤量能遞補出熱門 Top 5（2026-12-22 回測：6-20 名品質不輸前 5）
 
 function parseNumber(raw: unknown): number | null {
   if (typeof raw === 'number') {
@@ -253,6 +254,14 @@ function scoreDailyRow(row: RawDailyRow, maxPrice: number | null): ScoredCandida
   const amplitudePct = ((high - low) / refPrevClose) * 100;
   if (!Number.isFinite(amplitudePct) || amplitudePct < MIN_PREV_AMPLITUDE_PCT) return null;
 
+  // 鉅額交易防呆：成交均價超出當日高低範圍（容忍 0.5%），代表量能含鉅額／策略投資
+  // 交易而非盤面熱度（例：2026-12-21 達欣工均價 94.62 > 最高 90.8，一般交易僅約 600 張），
+  // 這種假熱門直接排除，避免佔用候選池名額。
+  if (prevVolumeLots > 0) {
+    const avgTradePrice = tradeValue / (prevVolumeLots * 1000);
+    if (avgTradePrice > high * 1.005 || avgTradePrice < low * 0.995) return null;
+  }
+
   const dayChangePct = ((close - refPrevClose) / refPrevClose) * 100;
 
   // 1. 資金熱度（35 分）
@@ -370,7 +379,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return b.amountBillion - a.amountBillion;
   });
 
-  const top5 = qualified.slice(0, 5).map((item, idx) => ({
+  const top5 = qualified.slice(0, POOL_SIZE).map((item, idx) => ({
     rank: idx + 1,
     market: item.market,
     code: item.code,

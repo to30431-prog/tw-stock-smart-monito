@@ -329,7 +329,7 @@ export function getTacticalClockState(now: Date = new Date()): TacticalClockStat
       taipeiTimeText,
       taipeiDateKey,
       title: '盤前準備｜等待開盤',
-      subtitle: '確認盤前 Top 5 名單與昨日高低點，09:00 開盤後過濾前 5 分鐘亂流',
+      subtitle: '確認盤前候選池與昨日高低點，09:00 開盤後過濾前 5 分鐘亂流',
       countdownSeconds: t0900 - totalSec,
       countdownText: formatCountdown(t0900 - totalSec),
     };
@@ -618,7 +618,7 @@ export function clearSniperHistory(): void {
 }
 
 /**
- * 呼叫專案內建 Vercel Serverless API (/api/premarket-scan) 取得盤前 Top 5 候選名單
+ * 呼叫專案內建 Vercel Serverless API (/api/premarket-scan) 取得盤前 Top 20 候選池（09:05 依今日量能遞補熱門 Top 5）
  */
 export async function fetchPreMarketTop5(
   maxPrice: number = DEFAULT_MAX_PRICE,
@@ -861,7 +861,7 @@ export function mergeQuotesWithVwapSmoothing(
 }
 
 /**
- * 透過統一三層自動備援端點 (/api/realtime-quotes) 抓取 Top 5 標的即時報價
+ * 透過統一三層自動備援端點 (/api/realtime-quotes) 抓取候選池（最多 20 檔）即時報價
  * （Fugle 主力 → 證交所 MIS 第一備援 → Yahoo Finance 第二備援）
  */
 export async function fetchSniperFugleQuotes(
@@ -877,7 +877,7 @@ export async function fetchSniperFugleQuotes(
   }
 
   const symbolsParam = candidates
-    .slice(0, 5)
+    .slice(0, 20)
     .map((c) => `${c.market}:${normalizeStockCode(c.code)}`)
     .join(',');
 
@@ -1089,7 +1089,7 @@ export function calculateDaytradeRisk(
 }
 
 /**
- * 09:05 單一標的決策與淘汰引擎（Top 5 + 實戰硬性風控與防牛皮濾網）：
+ * 09:05 單一標的決策與淘汰引擎（候選池 20 遞補熱門 Top 5 + 實戰硬性風控與防牛皮濾網）：
  * 1. 紅燈淘汰：跌破均價轉弱 / 乖離 > 2.2% 禁止追高
  * 2. 四大進場劇本（判定順序 A → C → D → B）：
  *    - 劇本 A（開低洗盤翻紅＋站穩昨收）：open < prevClose && currentPrice > prevClose && currentPrice >= vwap，停損 = Math.min(prevClose, vwap)，加分 +20
@@ -1124,7 +1124,30 @@ export function evaluateAt0905(
     Math.max(1, Math.round(elapsedMinsOverride ?? getTaipeiElapsedMarketMinutes()))
   );
 
-  const prelim: EvaluatedSniperCandidate[] = candidates.slice(0, 5).map((candidate) => {
+  // 熱門遞補（2026-12-22 回測驗證）：盤前 Top 20 候選池，09:05 後依今日早盤量能選出
+  // 實際評估的 5 檔。預估量比 >= 1（今日量能節奏至少追平昨天）者依盤前排名優先，
+  // 不足 5 檔再以預估量比高者補滿；09:05 前維持盤前前 5，讓劇本 C/D 早盤即時觸發。
+  // 回測上限（全天量比事後挑）觸及 +1.5% 比率 61% -> 78.5%，早盤估計效果會打折。
+  const pool = candidates.slice(0, 20);
+  const estRatioOf = (candidate: PreMarketCandidate): number | null => {
+    const quote = quotesMap[normalizeStockCode(candidate.code)] ?? null;
+    const vol = quote?.volumeLots;
+    if (candidate.prevVolumeLots <= 0 || vol === null || vol === undefined || !Number.isFinite(vol)) {
+      return null;
+    }
+    return ((vol / elapsedMins) * 270) / candidate.prevVolumeLots;
+  };
+  let activeCandidates = pool.slice(0, 5);
+  if (elapsedMins >= 5 && pool.length > 5) {
+    const withRatio = pool.map((candidate) => ({ candidate, ratio: estRatioOf(candidate) }));
+    const hot = withRatio.filter((item) => item.ratio !== null && item.ratio >= 1);
+    const rest = withRatio
+      .filter((item) => !(item.ratio !== null && item.ratio >= 1))
+      .sort((a, b) => (b.ratio ?? -1) - (a.ratio ?? -1));
+    activeCandidates = [...hot, ...rest].slice(0, 5).map((item) => item.candidate);
+  }
+
+  const prelim: EvaluatedSniperCandidate[] = activeCandidates.map((candidate) => {
     const code = normalizeStockCode(candidate.code);
     const quote = quotesMap[code] ?? null;
 
