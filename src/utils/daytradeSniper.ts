@@ -107,6 +107,8 @@ export const SCENARIO_C_MAX_STOP_DIST_PCT = 0.8; // 停損上限 -0.8%（或跌�
 export const SCENARIO_D_TAKE_PROFIT_PCT = 1.5; // 回補停利 -1.5% 就回補
 export const SCENARIO_D_MAX_STOP_DIST_PCT = 0.8; // 停損上限 +0.8%（或站回均價，取較低者）
 export const SCENARIO_D_MAX_NEGATIVE_BIAS_PCT = 2.2; // 防追殺：乖離低於 -2.2% 不給 D
+export const SCENARIO_C_NEAR_VWAP_TOLERANCE_PCT = 0.3; // 均價附近觀察：跌破均價但乖離在 -0.3% 內不淘汰（對照組擋錯3筆、擋對1筆）
+export const PATH_TRACKING_WINDOW_MINUTES = 20; // 劇本 C/D 觸發後路徑追蹤窗（咬一口就跑的時間停損）
 
 export interface SniperRiskCalc {
   entryPrice: number;
@@ -159,12 +161,29 @@ export interface EvaluatedSniperCandidate {
   totalScore: number;
   entryRange: { low: number; high: number } | null;
   riskCalc: SniperRiskCalc | null;
+  /** 劇本 C 均價附近觀察（跌破均價但乖離 >= -0.3%，未站穩） */
+  nearVwapWatch?: boolean;
+  /** 劇本 C 大盤順風且條件全過：升級顯示為順風正式候選（仍不自動下單） */
+  scenarioCTailwindCandidate?: boolean;
+}
+
+export interface HotPoolChange {
+  code: string;
+  name: string;
+  rank: number;
+  reason: string;
 }
 
 export interface SniperDecisionResult {
   winner: EvaluatedSniperCandidate | null;
   evaluated: EvaluatedSniperCandidate[];
   hasQuotes: boolean;
+  /** 09:05 後是否已依開盤量能遞補（候選池 > 5 且已過 5 分鐘） */
+  hotPoolRefillActive: boolean;
+  /** 遞補進熱門 Top 5 者（盤前不在前 5） */
+  hotPoolPromoted: HotPoolChange[];
+  /** 被擠掉的盤前前 5 名與原因，供記錄排程查核 */
+  hotPoolDisplaced: HotPoolChange[];
 }
 
 export type TacticalPhaseId =
@@ -522,6 +541,17 @@ export interface SniperHistoryRecord {
   marketStatus: MarketClimateStatus | null;
   marketLabel: string | null;
   marketChangePct: number | null;
+  // 以下為劇本 C/D 路徑記錄（2026-12-24 新增，舊紀錄無此欄位、相容讀取）：
+  // App 開著且有報價時才追蹤觸發後 20 分鐘路徑；手機沒開 App 時留空，不假造。
+  triggerPrice?: number | null;
+  triggeredAtMs?: number | null;
+  pathOutcome?: 'take_profit' | 'stop_loss' | 'time_stop' | null;
+  pathOutcomeAt?: string | null; // 台北時間 HH:mm:ss
+  pathOutcomeMinutes?: number | null; // 觸發後幾分鐘碰到
+  pathHigh20m?: number | null;
+  pathLow20m?: number | null;
+  pathLastTrackedAtMs?: number | null;
+  pathComplete?: boolean;
 }
 
 const MAX_HISTORY_RECORDS = 200;
@@ -607,6 +637,86 @@ export function insertSniperHistoryRecordIfAbsent(record: SniperHistoryRecord): 
   const next = [record, ...existing].slice(0, MAX_HISTORY_RECORDS);
   saveSniperHistory(next);
   return { records: next, changed: true };
+}
+
+/**
+ * 劇本 C/D 路徑追蹤（純函式，可模擬驗證）：觸發後 20 分鐘內，
+ * 以每次報價更新最高/最低，並判定先碰到停利還是停損；
+ * 20 分鐘到都沒碰到 = 時間停損。只用實際觀察到的報價：
+ * 若兩次觀察間隔過久（App 沒開/沒報價），不硬判時間停損，結果留空。
+ */
+export function applyPathTrackingToRecord(
+  record: SniperHistoryRecord,
+  currentPrice: number | null | undefined,
+  nowMs: number,
+  outcomeAtText: string
+): SniperHistoryRecord {
+  if (record.scenarioId !== 'C' && record.scenarioId !== 'D') return record;
+  if (record.pathComplete || record.pathOutcome) return record;
+  if (!record.triggeredAtMs || currentPrice === null || currentPrice === undefined || !Number.isFinite(currentPrice) || currentPrice <= 0) {
+    return record;
+  }
+  const elapsedMinutes = (nowMs - record.triggeredAtMs) / 60000;
+  if (elapsedMinutes < 0) return record;
+  const windowMs = PATH_TRACKING_WINDOW_MINUTES * 60000;
+  const lastTrackedAtMs = record.pathLastTrackedAtMs ?? record.triggeredAtMs;
+  const gapMs = nowMs - lastTrackedAtMs;
+
+  // 超過 20 分鐘窗才回來觀察、且中間有明顯空窗：路徑不完整，不假造結果
+  if (elapsedMinutes > PATH_TRACKING_WINDOW_MINUTES && gapMs > 90000) {
+    return record;
+  }
+
+  const withinWindow = nowMs - record.triggeredAtMs <= windowMs;
+  const next: SniperHistoryRecord = {
+    ...record,
+    pathHigh20m: withinWindow
+      ? Math.max(record.pathHigh20m ?? currentPrice, currentPrice)
+      : record.pathHigh20m ?? null,
+    pathLow20m: withinWindow
+      ? Math.min(record.pathLow20m ?? currentPrice, currentPrice)
+      : record.pathLow20m ?? null,
+    pathLastTrackedAtMs: nowMs,
+  };
+
+  const hitTakeProfit =
+    record.scenarioId === 'C'
+      ? currentPrice >= record.takeProfit
+      : currentPrice <= record.takeProfit;
+  const hitStopLoss =
+    record.scenarioId === 'C'
+      ? currentPrice <= record.stopLoss
+      : currentPrice >= record.stopLoss;
+
+  if (withinWindow && (hitTakeProfit || hitStopLoss)) {
+    next.pathOutcome = hitTakeProfit ? 'take_profit' : 'stop_loss';
+    next.pathOutcomeAt = outcomeAtText;
+    next.pathOutcomeMinutes = Number(elapsedMinutes.toFixed(1));
+    next.pathComplete = true;
+  } else if (elapsedMinutes >= PATH_TRACKING_WINDOW_MINUTES && gapMs <= 90000) {
+    next.pathOutcome = 'time_stop';
+    next.pathOutcomeAt = outcomeAtText;
+    next.pathOutcomeMinutes = PATH_TRACKING_WINDOW_MINUTES;
+    next.pathComplete = true;
+  }
+  return next;
+}
+
+/** 用最新報價批次更新所有未完成的 C/D 路徑紀錄，回傳是否有變動。 */
+export function updateSniperHistoryPaths(
+  records: SniperHistoryRecord[],
+  quotesMap: Record<string, SniperIntradayQuote>,
+  nowMs: number,
+  outcomeAtText: string
+): { records: SniperHistoryRecord[]; changed: boolean } {
+  let changed = false;
+  const next = records.map((record) => {
+    const quote = quotesMap[normalizeStockCode(record.code)];
+    const updated = applyPathTrackingToRecord(record, quote?.currentPrice, nowMs, outcomeAtText);
+    if (updated !== record) changed = true;
+    return updated;
+  });
+  return { records: changed ? next : records, changed };
 }
 
 export function clearSniperHistory(): void {
@@ -1100,7 +1210,7 @@ export function calculateDaytradeRisk(
  *    - 劇本 D（衝高回落／開低走低放空・咬一口就跑，觀察模式）：爆量（estVolRatio >= 2.0）
  *      && 跌破均價與開盤價（currentPrice < vwap && currentPrice < open）&& 乖離 >= -2.2%（防追殺），
  *      且 D1 早盤高點 >= 昨收 * 1.02 或 D2 開盤 < 昨收 * 0.995；回補停利固定 -1.5%、
- *      停損 = min(vwap, 現價 * 1.008)，加分 +16。比照 C 即時顯示，不綁 09:10 解鎖；
+ *      停損至少離觸發價 0.8%（max(min(vwap, 現價*1.008), 現價*1.008)），加分 +16。比照 C 即時顯示，不綁 09:10 解鎖；
  *      放空須確認券源、當天必須買回不能留倉，風險較高。
  *    - 劇本 B（開高強勢守穩均價線）：open >= prevClose && low >= open * 0.995 && bias <= 1.2%，停損 = vwap，加分 +15
  * 3. 硬性風控與防牛皮淘汰濾網：
@@ -1116,7 +1226,8 @@ export function evaluateAt0905(
   candidates: PreMarketCandidate[],
   quotesMap: Record<string, SniperIntradayQuote>,
   settings: SniperSettings = DEFAULT_SNIPER_SETTINGS,
-  elapsedMinsOverride?: number
+  elapsedMinsOverride?: number,
+  marketStatus?: MarketClimateStatus | null
 ): SniperDecisionResult {
   let hasQuotes = false;
   const elapsedMins = Math.min(
@@ -1145,11 +1256,42 @@ export function evaluateAt0905(
     );
   };
   let activeCandidates = pool.slice(0, 5);
-  if (elapsedMins >= 5 && pool.length > 5) {
+  const hotPoolRefillActive = elapsedMins >= 5 && pool.length > 5;
+  if (hotPoolRefillActive) {
     activeCandidates = [...pool]
       .sort((a, b) => openingHeatOf(b) - openingHeatOf(a))
       .slice(0, 5);
   }
+  const activeCodes = new Set(activeCandidates.map((c) => normalizeStockCode(c.code)));
+  const preTop5Codes = new Set(pool.slice(0, 5).map((c) => normalizeStockCode(c.code)));
+  const hotPoolPromoted: HotPoolChange[] = hotPoolRefillActive
+    ? activeCandidates
+        .filter((c) => !preTop5Codes.has(normalizeStockCode(c.code)))
+        .map((c) => ({
+          code: c.code,
+          name: c.name,
+          rank: c.rank,
+          reason: '開盤量能強遞補進 Top 5',
+        }))
+    : [];
+  const hotPoolDisplaced: HotPoolChange[] = hotPoolRefillActive
+    ? pool
+        .slice(0, 5)
+        .filter((c) => !activeCodes.has(normalizeStockCode(c.code)))
+        .map((c) => {
+          const quote = quotesMap[normalizeStockCode(c.code)] ?? null;
+          const hasVolume =
+            quote?.volumeLots !== null &&
+            quote?.volumeLots !== undefined &&
+            Number.isFinite(quote.volumeLots);
+          return {
+            code: c.code,
+            name: c.name,
+            rank: c.rank,
+            reason: hasVolume ? '開盤量能不足被擠掉' : '無即時報價／量能不足被擠掉',
+          };
+        })
+    : [];
 
   const prelim: EvaluatedSniperCandidate[] = activeCandidates.map((candidate) => {
     const code = normalizeStockCode(candidate.code);
@@ -1235,8 +1377,24 @@ export function evaluateAt0905(
             : null
         : null;
 
-    // 1. 紅燈淘汰（符合劇本 D 放空條件者豁免跌破均價淘汰，改走劇本 D 觀察）
-    if (currentPrice < vwap && !scenarioDType) {
+    // 劇本 C 均價附近觀察前置判定（2026-12-24）：前日強勢＋開盤不弱＋爆量＋現價在開盤上方，
+    // 跌破均價但乖離在 -0.3% 內不直接淘汰，改標「均價附近觀察」未站穩；
+    // 乖離 < -0.3% 維持淘汰。依據：對照組跌破均價被擋後大漲 3 筆、擋對 1 筆。
+    const prevDayStrong =
+      candidate.dayChangePct >= 3 ||
+      (candidate.dayChangePct >= 1.5 &&
+        candidate.prevHigh > 0 &&
+        (candidate.prevHigh - prevClose) / prevClose <= 0.01);
+    const scenarioCNearVwap =
+      prevDayStrong &&
+      open >= prevClose * 0.995 &&
+      currentPrice < vwap &&
+      biasPct >= -SCENARIO_C_NEAR_VWAP_TOLERANCE_PCT &&
+      currentPrice > open &&
+      volBurst;
+
+    // 1. 紅燈淘汰（符合劇本 D 放空或劇本 C 均價附近觀察者豁免跌破均價淘汰）
+    if (currentPrice < vwap && !scenarioDType && !scenarioCNearVwap) {
       return {
         candidate,
         quote,
@@ -1289,15 +1447,10 @@ export function evaluateAt0905(
     // 劇本 C 前置條件：前日強勢 + 開盤不弱 + 站上均價往上攻 + 爆量（缺一不可）
     // 爆量用 estVolRatio >= MIN_EST_VOL_RATIO（2.0x）判定，earlyVolRatioPct 一併顯示供參考；
     // 乖離 > 2.2% 已在上方紅燈淘汰，C 不會追到山頂。
-    const prevDayStrong =
-      candidate.dayChangePct >= 3 ||
-      (candidate.dayChangePct >= 1.5 &&
-        candidate.prevHigh > 0 &&
-        (candidate.prevHigh - prevClose) / prevClose <= 0.01);
     const scenarioC =
       prevDayStrong &&
       open >= prevClose * 0.995 &&
-      currentPrice >= vwap &&
+      (currentPrice >= vwap || scenarioCNearVwap) &&
       currentPrice > open &&
       estVolRatio !== null &&
       estVolRatio >= MIN_EST_VOL_RATIO;
@@ -1312,8 +1465,13 @@ export function evaluateAt0905(
     // 劇本 C：逆勢強勢動能・咬一口就跑（觀察模式，不參與勝出鎖定）
     else if (scenarioC) {
       scenarioId = 'C';
-      scenarioName = '劇本 C｜逆勢強勢動能・咬一口就跑';
-      stopLoss = Math.max(vwap, currentPrice * (1 - SCENARIO_C_MAX_STOP_DIST_PCT / 100));
+      scenarioName = scenarioCNearVwap
+        ? '劇本 C｜均價附近觀察（未站穩）・咬一口就跑'
+        : '劇本 C｜逆勢強勢動能・咬一口就跑';
+      // 均價附近觀察時均價在現價上方，不能當停損，改用現價 -0.8%
+      stopLoss = scenarioCNearVwap
+        ? currentPrice * (1 - SCENARIO_C_MAX_STOP_DIST_PCT / 100)
+        : Math.max(vwap, currentPrice * (1 - SCENARIO_C_MAX_STOP_DIST_PCT / 100));
       bonusScore = 18;
     }
     // 劇本 D：衝高回落／開低走低放空・咬一口就跑（觀察模式，不參與勝出鎖定）
@@ -1323,7 +1481,14 @@ export function evaluateAt0905(
         scenarioDType === 'D1'
           ? '劇本 D｜衝高回落放空・咬一口就跑'
           : '劇本 D｜開低走低放空・咬一口就跑';
-      stopLoss = Math.min(vwap, currentPrice * (1 + SCENARIO_D_MAX_STOP_DIST_PCT / 100));
+      // 停損至少離觸發價 0.8%（2026-12-24）：原本 min(均價, 現價*1.008) 太貼均價易被掃
+      // （華邦電停損距 0.70%、資通 0.21%），改確保距離 >= 0.8%
+      const minStopLoss = currentPrice * (1 + SCENARIO_D_MAX_STOP_DIST_PCT / 100);
+      stopLoss = Math.max(Math.min(vwap, minStopLoss), minStopLoss);
+      // tick 取整可能把距離吃回 0.8% 以下（如 100.598 取整 100.5），補到取整後仍 >= 0.8%
+      while (roundTwStockPrice(stopLoss) < minStopLoss) {
+        stopLoss += 0.05;
+      }
       bonusScore = 16;
     }
     // 劇本 B：開高強勢守穩均價線
@@ -1528,17 +1693,28 @@ export function evaluateAt0905(
     // 劇本 C 觀察模式：通過風控也只顯示觀察訊號、不參與勝出鎖定（累積樣本驗證中），
     // 不影響劇本 A 鎖定與逆風硬鎖定；訊號即時顯示觸發價，不等 09:10 解鎖。
     if (scenarioId === 'C') {
+      const tailwindCandidate = !scenarioCNearVwap && marketStatus === 'tailwind';
       return {
         candidate,
         quote,
         status: 'watching',
-        badgeText: '👀 劇本 C 觀察中｜逆勢強勢動能・咬一口就跑',
+        badgeText: scenarioCNearVwap
+          ? '👀 劇本 C 均價附近觀察｜未站穩均價・咬一口就跑'
+          : tailwindCandidate
+            ? '✅ 劇本 C 順風正式候選｜強勢動能・咬一口就跑'
+            : '👀 劇本 C 觀察中｜逆勢強勢動能・咬一口就跑',
         reason:
           `觸發價 ${roundTwStockPrice(currentPrice)}（前日 ${candidate.dayChangePct >= 0 ? '+' : ''}${candidate.dayChangePct.toFixed(2)}%｜預估量比 ${estVolRatio?.toFixed(2) ?? '—'}x` +
           `${earlyVolRatioPct !== null ? `｜早盤量佔昨量 ${earlyVolRatioPct.toFixed(1)}%` : ''}｜總分 ${totalScore}）。` +
+          (scenarioCNearVwap
+            ? `現價跌破均價 ${vwap} 但乖離 ${biasPct.toFixed(2)}% 在 -0.3% 內，未站穩、僅均價附近觀察，站回均價才算轉強。`
+            : '') +
           `進場區間 ${scenarioEntryRange?.low} ~ ${scenarioEntryRange?.high}（不追價上限 ${scenarioEntryRange?.high}），` +
           `停利 ${riskCalc.takeProfit}（+1.5% 就走，扣成本淨利約 +NT$ ${riskCalc.estNetProfitNtd.toLocaleString('zh-TW')}/張），` +
-          `停損 ${riskCalc.stopLoss}（跌破均價就走），20 分鐘沒續攻就走。觀察模式不參與鎖定，累積樣本驗證中。`,
+          `停損 ${riskCalc.stopLoss}（${scenarioCNearVwap ? '現價 -0.8%' : '跌破均價就走'}），20 分鐘沒續攻就走。` +
+          (tailwindCandidate
+            ? '大盤順風且劇本 C 條件全過，升級為順風正式候選（不自動下單，仍須守停損紀律）。'
+            : '觀察模式不參與鎖定，累積樣本驗證中。'),
         biasPct,
         biasRadar,
         earlyVolRatioPct,
@@ -1551,6 +1727,8 @@ export function evaluateAt0905(
         totalScore,
         entryRange: scenarioEntryRange,
         riskCalc,
+        nearVwapWatch: scenarioCNearVwap,
+        scenarioCTailwindCandidate: tailwindCandidate,
       };
     }
 
@@ -1571,7 +1749,7 @@ export function evaluateAt0905(
           `${earlyVolRatioPct !== null ? `｜早盤量佔昨量 ${earlyVolRatioPct.toFixed(1)}%` : ''}｜總分 ${totalScore}）。` +
           `放空區間 ${scenarioEntryRange?.low} ~ ${scenarioEntryRange?.high}（低於 ${roundTwStockPrice(currentPrice * 0.997)} 不追殺），` +
           `回補停利 ${riskCalc.takeProfit}（跌 1.5% 就回補，扣成本淨利約 +NT$ ${riskCalc.estNetProfitNtd.toLocaleString('zh-TW')}/張），` +
-          `停損 ${riskCalc.stopLoss}（站回均價就走，最大虧損約 -NT$ ${riskCalc.maxLossNtd.toLocaleString('zh-TW')}/張），` +
+          `停損 ${riskCalc.stopLoss}（停損距至少 0.8%，最大虧損約 -NT$ ${riskCalc.maxLossNtd.toLocaleString('zh-TW')}/張），` +
           `20 分鐘沒續跌就回補。當天必須買回不能留倉、需先確認券源。` +
           `${nearDayLow ? '⚠ 現價已接近當日低點，追殺容易被反彈巴，宜等反彈再評估。' : ''}` +
           `觀察模式不參與鎖定，累積樣本驗證中，放空風險較高。`,
@@ -1660,6 +1838,9 @@ export function evaluateAt0905(
     winner,
     evaluated: prelim,
     hasQuotes,
+    hotPoolRefillActive,
+    hotPoolPromoted,
+    hotPoolDisplaced,
   };
 }
 
