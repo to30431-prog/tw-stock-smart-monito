@@ -53,7 +53,9 @@ import {
   MIN_INTRADAY_VOLUME_LOTS,
   PREMARKET_SCAN_ENDPOINT,
   saveDisciplineState,
+  saveSniperHistory,
   saveSniperSettings,
+  updateSniperHistoryPaths,
   upsertSniperHistoryRecord,
   type DisciplineState,
   type MarketClimateInfo,
@@ -321,9 +323,10 @@ export function DayTradeSniperTab() {
         candidates,
         quotesMap,
         settings,
-        demoMode ? (demoPhase === 'radar_watch' ? 7 : 10) : undefined
+        demoMode ? (demoPhase === 'radar_watch' ? 7 : 10) : undefined,
+        marketClimate?.status ?? null
       ),
-    [candidates, quotesMap, settings, demoMode, demoPhase]
+    [candidates, quotesMap, settings, demoMode, demoPhase, marketClimate?.status]
   );
 
   // 劇本 C（逆勢強勢動能・咬一口就跑）觀察訊號：動能開盤 1–5 分鐘就衝，
@@ -718,6 +721,16 @@ export function DayTradeSniperTab() {
         marketStatus: marketClimate?.status ?? null,
         marketLabel: marketClimate?.label ?? null,
         marketChangePct: marketClimate?.changePct ?? null,
+        // 路徑記錄起點：觸發價與時間，之後 20 分鐘由報價追蹤先到停利/停損
+        triggerPrice: item.quote?.currentPrice ?? null,
+        triggeredAtMs: Date.now(),
+        pathOutcome: null,
+        pathOutcomeAt: null,
+        pathOutcomeMinutes: null,
+        pathHigh20m: item.quote?.currentPrice ?? null,
+        pathLow20m: item.quote?.currentPrice ?? null,
+        pathLastTrackedAtMs: Date.now(),
+        pathComplete: false,
       });
       if (changed) latestRecords = records;
     }
@@ -731,6 +744,26 @@ export function DayTradeSniperTab() {
     displayClock.taipeiTimeText,
     marketClimate,
   ]);
+
+  // 劇本 C/D 路徑追蹤：每次報價更新時，追蹤觸發後 20 分鐘最高/最低與先到停利/停損，
+  // 結果回寫同一筆歷史紀錄。App 沒開或沒報價時不追蹤，欄位留空不假造。
+  useEffect(() => {
+    if (demoMode) return;
+    const stored = loadSniperHistory();
+    if (!stored.some((rec) => (rec.scenarioId === 'C' || rec.scenarioId === 'D') && !rec.pathComplete && rec.triggeredAtMs)) {
+      return;
+    }
+    const { records, changed } = updateSniperHistoryPaths(
+      stored,
+      quotesMap,
+      Date.now(),
+      displayClock.taipeiTimeText
+    );
+    if (changed) {
+      saveSniperHistory(records);
+      setHistoryRecords(records);
+    }
+  }, [demoMode, quotesMap, displayClock.taipeiTimeText]);
 
   return (
     <div className="space-y-4">
@@ -1154,15 +1187,33 @@ export function DayTradeSniperTab() {
             {scenarioCWatching.map((item) => (
               <div
                 key={item.candidate.code}
-                className="rounded-xl border-2 border-violet-400/70 bg-violet-950/50 p-3.5 text-violet-100"
+                className={`rounded-xl border-2 p-3.5 ${
+                  item.scenarioCTailwindCandidate
+                    ? 'border-emerald-400/80 bg-emerald-950/50 text-emerald-100'
+                    : item.nearVwapWatch
+                      ? 'border-amber-400/70 bg-amber-950/40 text-amber-100'
+                      : 'border-violet-400/70 bg-violet-950/50 text-violet-100'
+                }`}
               >
-                <p className="text-sm font-black text-violet-200">
-                  👀 劇本 C 觀察中｜逆勢強勢動能・咬一口就跑：{item.candidate.code}{' '}
-                  {item.candidate.name} 觸發價 {formatPrice(item.quote?.currentPrice ?? null)}
+                <p
+                  className={`text-sm font-black ${
+                    item.scenarioCTailwindCandidate
+                      ? 'text-emerald-200'
+                      : item.nearVwapWatch
+                        ? 'text-amber-200'
+                        : 'text-violet-200'
+                  }`}
+                >
+                  {item.badgeText}：{item.candidate.code} {item.candidate.name} 觸發價{' '}
+                  {formatPrice(item.quote?.currentPrice ?? null)}
                 </p>
-                <p className="mt-1 text-xs leading-relaxed text-violet-100/90">{item.reason}</p>
-                <p className="mt-1 text-[11px] text-violet-200/70">
-                  觀察模式・累積樣本驗證中，不參與勝出鎖定；訊號開盤即時顯示，不等 09:10 解鎖。
+                <p className="mt-1 text-xs leading-relaxed opacity-90">{item.reason}</p>
+                <p className="mt-1 text-[11px] opacity-70">
+                  {item.scenarioCTailwindCandidate
+                    ? '大盤順風正式候選・不自動下單，進場與否由你決定；訊號開盤即時顯示，不等 09:10 解鎖。'
+                    : item.nearVwapWatch
+                      ? '均價附近觀察・未站穩均價，站回均價才算轉強；不參與勝出鎖定。'
+                      : '觀察模式・累積樣本驗證中，不參與勝出鎖定；訊號開盤即時顯示，不等 09:10 解鎖。'}
                 </p>
               </div>
             ))}
@@ -1690,6 +1741,22 @@ export function DayTradeSniperTab() {
           )}
         </button>
 
+        {decision.hotPoolRefillActive && (
+          <div className="border-t border-slate-800/80 px-4 py-2.5 text-[11px] leading-relaxed text-slate-300">
+            <span className="font-bold text-sky-300">熱門遞補明細：</span>
+            {decision.hotPoolPromoted.length > 0
+              ? `遞補進 ${decision.hotPoolPromoted
+                  .map((c) => `${c.code} ${c.name}（盤前第 ${c.rank} 名）`)
+                  .join('、')}；`
+              : '無遞補進；'}
+            {decision.hotPoolDisplaced.length > 0
+              ? `被擠掉盤前前 5：${decision.hotPoolDisplaced
+                  .map((c) => `${c.code} ${c.name}（盤前第 ${c.rank} 名，${c.reason}）`)
+                  .join('、')}`
+              : '盤前前 5 全數留任'}
+          </div>
+        )}
+
         {showTop5Details && (
           <div className="divide-y divide-slate-800/80 border-t border-slate-800/80">
             {decision.evaluated.length === 0 ? (
@@ -1925,7 +1992,7 @@ export function DayTradeSniperTab() {
                 <div className="divide-y divide-slate-800/80">
                   {historyRecords.slice(0, 30).map((rec) => (
                     <div
-                      key={`${rec.dateKey}-${rec.code}`}
+                      key={`${rec.dateKey}-${rec.code}-${rec.scenarioId ?? 'none'}-${rec.recordedAt}`}
                       className="flex flex-col gap-1 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"
                     >
                       <div className="flex flex-wrap items-center gap-2">
@@ -1959,6 +2026,31 @@ export function DayTradeSniperTab() {
                           ? `${formatPrice(rec.entryLow)} ~ ${formatPrice(rec.entryHigh)}`
                           : '—'}{' '}
                         ｜ 停損 {formatPrice(rec.stopLoss)} ｜ 停利 {formatPrice(rec.takeProfit)}
+                        {(rec.scenarioId === 'C' || rec.scenarioId === 'D') && (
+                          <span
+                            className={
+                              rec.pathOutcome === 'take_profit'
+                                ? ' text-rose-300'
+                                : rec.pathOutcome === 'stop_loss'
+                                  ? ' text-emerald-300'
+                                  : ' text-slate-400'
+                            }
+                          >
+                            {' ｜ 路徑 '}
+                            {rec.pathOutcome === 'take_profit'
+                              ? `先到停利（${rec.pathOutcomeMinutes ?? '—'} 分鐘${rec.pathOutcomeAt ? ` ${rec.pathOutcomeAt}` : ''}）`
+                              : rec.pathOutcome === 'stop_loss'
+                                ? `先到停損（${rec.pathOutcomeMinutes ?? '—'} 分鐘${rec.pathOutcomeAt ? ` ${rec.pathOutcomeAt}` : ''}）`
+                                : rec.pathOutcome === 'time_stop'
+                                  ? '時間停損（20 分鐘未碰停利/停損）'
+                                  : rec.triggeredAtMs
+                                    ? '追蹤中/不完整（App 未持續開啟則留空）'
+                                    : '未記錄（舊紀錄）'}
+                            {rec.pathHigh20m != null && rec.pathLow20m != null
+                              ? `・20分鐘高 ${formatPrice(rec.pathHigh20m)} / 低 ${formatPrice(rec.pathLow20m)}`
+                              : ''}
+                          </span>
+                        )}
                       </div>
                     </div>
                   ))}
