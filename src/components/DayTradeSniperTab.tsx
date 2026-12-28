@@ -57,6 +57,7 @@ import {
   saveDisciplineState,
   saveSniperHistory,
   saveSniperSettings,
+  syncPathLogToCloud,
   updateSniperHistoryPaths,
   upsertSniperHistoryRecord,
   type DisciplineState,
@@ -92,6 +93,46 @@ import {
 const MAX_DAILY_TRADES = 2;
 const CIRCUIT_BREAKER_LOSSES = 2;
 const POLL_INTERVAL_MS = 10000; // 10 秒輪詢（限流保護：Top 5 ≈ 30 次/分）
+
+/**
+ * 分組分析欄位（2026-12-28 檢討補齊）：觸發當下把量比/乖離/前日漲幅/開盤型態
+ * 一起存進歷史並上傳雲端，之後才能依條件分組算勝率與期望值。
+ */
+function buildTriggerFeatures(item: {
+  candidate: PreMarketCandidate;
+  quote: SniperIntradayQuote | null;
+  biasPct: number | null;
+  estVolRatio: number | null;
+  earlyVolRatioPct: number | null;
+  intradayAmpPct: number | null;
+  stopLossDistPct: number | null;
+  nearVwapWatch?: boolean;
+  scenarioCTailwindCandidate?: boolean;
+}): Partial<SniperHistoryRecord> {
+  const q = item.quote;
+  const prevClose = item.candidate.prevClose > 0 ? item.candidate.prevClose : q?.prevClose ?? null;
+  return {
+    biasPct: item.biasPct,
+    estVolRatio: item.estVolRatio,
+    earlyVolRatioPct: item.earlyVolRatioPct,
+    prevDayChangePct: item.candidate.dayChangePct,
+    openVsPrevClosePct:
+      q?.open != null && prevClose
+        ? Number((((q.open - prevClose) / prevClose) * 100).toFixed(2))
+        : null,
+    triggerChangePct: q?.changePct ?? null,
+    vwapAtTrigger: q?.vwap ?? null,
+    intradayAmpPct: item.intradayAmpPct,
+    stopLossDistPct: item.stopLossDistPct,
+    preScore: item.candidate.preScore,
+    candidateRank: item.candidate.rank,
+    isEtf: /^00/.test(normalizeStockCode(item.candidate.code)),
+    nearVwapWatch: item.nearVwapWatch ?? false,
+    tailwindCandidate: item.scenarioCTailwindCandidate ?? false,
+    quoteApproxVwap: q?.isApproxVwap ?? false,
+    elapsedMinutesAtTrigger: getTaipeiElapsedMarketMinutes(),
+  };
+}
 
 export function DayTradeSniperTab() {
   const [settings, setSettings] = useState<SniperSettings>(() => loadSniperSettings());
@@ -706,6 +747,16 @@ export function DayTradeSniperTab() {
       marketStatus: marketClimate?.status ?? null,
       marketLabel: marketClimate?.label ?? null,
       marketChangePct: marketClimate?.changePct ?? null,
+      triggerPrice: winner.quote?.currentPrice ?? null,
+      triggeredAtMs: Date.now(),
+      pathOutcome: null,
+      pathOutcomeAt: null,
+      pathOutcomeMinutes: null,
+      pathHigh20m: winner.quote?.currentPrice ?? null,
+      pathLow20m: winner.quote?.currentPrice ?? null,
+      pathLastTrackedAtMs: Date.now(),
+      pathComplete: false,
+      ...buildTriggerFeatures(winner),
     });
     if (changed) setHistoryRecords(records);
   }, [demoMode, winner, displayClock.phase, displayClock.taipeiDateKey, displayClock.taipeiTimeText, marketClimate]);
@@ -749,6 +800,15 @@ export function DayTradeSniperTab() {
         pathLow20m: item.quote?.currentPrice ?? null,
         pathLastTrackedAtMs: Date.now(),
         pathComplete: false,
+        scenarioSubtype:
+          item.scenarioId === 'D'
+            ? item.scenarioName?.includes('衝高回落')
+              ? 'D1'
+              : 'D2'
+            : item.nearVwapWatch
+              ? 'near_vwap'
+              : null,
+        ...buildTriggerFeatures(item),
       });
       if (changed) latestRecords = records;
     }
@@ -791,6 +851,35 @@ export function DayTradeSniperTab() {
       pathLow20m: rescanBreakout.quote.currentPrice,
       pathLastTrackedAtMs: Date.now(),
       pathComplete: false,
+      ...buildTriggerFeatures({
+        candidate: rescanBreakout.candidate,
+        quote: rescanBreakout.quote,
+        biasPct: rescanBreakout.biasPct,
+        estVolRatio: rescanBreakout.estVolRatio,
+        earlyVolRatioPct: rescanBreakout.earlyVolRatioPct,
+        intradayAmpPct:
+          rescanBreakout.quote.high != null &&
+          rescanBreakout.quote.low != null &&
+          rescanBreakout.candidate.prevClose > 0
+            ? Number(
+                (
+                  ((rescanBreakout.quote.high - rescanBreakout.quote.low) /
+                    rescanBreakout.candidate.prevClose) *
+                  100
+                ).toFixed(2)
+              )
+            : null,
+        stopLossDistPct:
+          rescanBreakout.quote.currentPrice != null
+            ? Number(
+                (
+                  ((rescanBreakout.quote.currentPrice - rescanBreakout.stopLoss) /
+                    rescanBreakout.quote.currentPrice) *
+                  100
+                ).toFixed(2)
+              )
+            : null,
+      }),
     });
     if (changed) setHistoryRecords(records);
   }, [demoMode, rescanBreakout, displayClock.phase, displayClock.taipeiDateKey, displayClock.taipeiTimeText, marketClimate]);
@@ -800,7 +889,7 @@ export function DayTradeSniperTab() {
   useEffect(() => {
     if (demoMode) return;
     const stored = loadSniperHistory();
-    if (!stored.some((rec) => (rec.scenarioId === 'C' || rec.scenarioId === 'D' || rec.scenarioId === 'R') && !rec.pathComplete && rec.triggeredAtMs)) {
+    if (!stored.some((rec) => rec.scenarioId && !rec.pathComplete && rec.triggeredAtMs)) {
       return;
     }
     const { records, changed } = updateSniperHistoryPaths(
@@ -814,6 +903,66 @@ export function DayTradeSniperTab() {
       setHistoryRecords(records);
     }
   }, [demoMode, quotesMap, displayClock.taipeiTimeText]);
+
+  // 對照組近失記錄（2026-12-28 檢討新增，只記錄不顯示橫幅）：前日強勢＋爆量，
+  // 但因乖離 >2.2% 禁追高、或跌破均價超過 -0.3% 被擋下者，記一筆劇本 N 並追蹤
+  // 假設進場（+1.5% 停利 / -0.8% 停損）20 分鐘路徑，驗證門檻擋對還是擋錯。
+  // 過去對照組靠助理人工記錄、無路徑先後，門檻比例一直算不準。
+  useEffect(() => {
+    if (demoMode) return;
+    if (
+      displayClock.phase !== 'turbulence' &&
+      displayClock.phase !== 'radar_watch' &&
+      displayClock.phase !== 'golden'
+    ) {
+      return;
+    }
+    let latestRecords: SniperHistoryRecord[] | null = null;
+    for (const item of decision.evaluated) {
+      if (item.status !== 'eliminated' || !item.quote?.currentPrice) continue;
+      if (item.candidate.dayChangePct < 1.5) continue;
+      if (item.estVolRatio === null || item.estVolRatio < MIN_EST_VOL_RATIO) continue;
+      const bias = item.biasPct;
+      if (bias === null || (bias <= 2.2 && bias >= -0.3)) continue;
+      const price = item.quote.currentPrice;
+      const { records, changed } = insertSniperHistoryRecordIfAbsent({
+        dateKey: displayClock.taipeiDateKey,
+        recordedAt: displayClock.taipeiTimeText,
+        code: item.candidate.code,
+        name: item.candidate.name,
+        scenarioId: 'N',
+        scenarioName: '對照組｜近失被門檻擋下（只記錄驗門檻）',
+        entryLow: null,
+        entryHigh: null,
+        stopLoss: Number((price * 0.992).toFixed(2)),
+        takeProfit: Number((price * 1.015).toFixed(2)),
+        totalScore: item.totalScore,
+        marketStatus: marketClimate?.status ?? null,
+        marketLabel: marketClimate?.label ?? null,
+        marketChangePct: marketClimate?.changePct ?? null,
+        triggerPrice: price,
+        triggeredAtMs: Date.now(),
+        pathOutcome: null,
+        pathOutcomeAt: null,
+        pathOutcomeMinutes: null,
+        pathHigh20m: price,
+        pathLow20m: price,
+        pathLastTrackedAtMs: Date.now(),
+        pathComplete: false,
+        scenarioSubtype: bias > 2.2 ? 'bias_over_2.2' : 'below_vwap_over_0.3',
+        ...buildTriggerFeatures(item),
+      });
+      if (changed) latestRecords = records;
+    }
+    if (latestRecords) setHistoryRecords(latestRecords);
+  }, [demoMode, decision.evaluated, displayClock.phase, displayClock.taipeiDateKey, displayClock.taipeiTimeText, marketClimate]);
+
+  // 路徑結果雲端上傳（2026-12-28 使用者同意）：觸發與路徑結果上傳雲端共用空間，
+  // 助理收盤檢討直接讀回判定勝負；只含公開行情與 App 訊號，不含帳號/持股/交易。
+  useEffect(() => {
+    if (demoMode) return;
+    void syncPathLogToCloud(loadSniperHistory());
+  }, [demoMode, historyRecords]);
 
   return (
     <div className="space-y-4">
@@ -2040,7 +2189,7 @@ export function DayTradeSniperTab() {
               {historyRecords.length} 筆
             </span>
             <span className="hidden text-[11px] text-slate-500 sm:inline">
-              只存 App 訊號，不記錄實際交易
+              只存 App 訊號並上傳雲端驗證勝率，不記錄實際交易
             </span>
           </div>
           {showHistory ? (
@@ -2070,7 +2219,7 @@ export function DayTradeSniperTab() {
                           {rec.code} {rec.name}
                         </span>
                         <span className="rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] text-sky-300">
-                          {rec.scenarioId === 'R' ? '二次掃描' : `劇本 ${rec.scenarioId ?? '—'}`}・總分 {rec.totalScore}
+                          {rec.scenarioId === 'R' ? '二次掃描' : rec.scenarioId === 'N' ? '對照組' : `劇本 ${rec.scenarioId ?? '—'}`}・總分 {rec.totalScore}
                         </span>
                         {rec.marketLabel && (
                           <span
@@ -2095,7 +2244,7 @@ export function DayTradeSniperTab() {
                           ? `${formatPrice(rec.entryLow)} ~ ${formatPrice(rec.entryHigh)}`
                           : '—'}{' '}
                         ｜ 停損 {formatPrice(rec.stopLoss)} ｜ 停利 {formatPrice(rec.takeProfit)}
-                        {(rec.scenarioId === 'C' || rec.scenarioId === 'D' || rec.scenarioId === 'R') && (
+                        {rec.scenarioId && (
                           <span
                             className={
                               rec.pathOutcome === 'take_profit'
@@ -2117,6 +2266,9 @@ export function DayTradeSniperTab() {
                                     : '未記錄（舊紀錄）'}
                             {rec.pathHigh20m != null && rec.pathLow20m != null
                               ? `・20分鐘高 ${formatPrice(rec.pathHigh20m)} / 低 ${formatPrice(rec.pathLow20m)}`
+                              : ''}
+                            {rec.pathNetPnlPct != null
+                              ? `・扣成本 ${formatSignedPct(rec.pathNetPnlPct)}`
                               : ''}
                           </span>
                         )}
