@@ -42,6 +42,7 @@ const MAX_RECORDS = 1000;
 const STRING_FIELDS = [
   'id', 'dateKey', 'recordedAt', 'code', 'name', 'scenarioId', 'scenarioName',
   'scenarioSubtype', 'marketStatus', 'pathOutcome', 'pathOutcomeAt',
+  'winRateGrade', 'sectorFlowTag', 'newsSentimentTag',
 ] as const;
 
 const NUMBER_FIELDS = [
@@ -51,6 +52,8 @@ const NUMBER_FIELDS = [
   'intradayAmpPct', 'stopLossDistPct', 'preScore', 'candidateRank',
   'elapsedMinutesAtTrigger', 'pathOutcomeMinutes', 'pathOutcomePrice', 'pathNetPnlPct',
   'pathHigh20m', 'pathLow20m', 'pathMaxFavorablePct', 'pathMaxAdversePct',
+  'winRateScore', 'scoreVolRatio', 'scoreEarlyVol', 'scoreBias', 'scoreSectorFlow',
+  'scoreOpen', 'scoreTriggerTime', 'dayTradingRatioPct',
 ] as const;
 
 const BOOLEAN_FIELDS = [
@@ -74,7 +77,7 @@ function sanitizeRecord(raw: unknown): PathLogRecord | null {
   const scenarioId = typeof src.scenarioId === 'string' ? src.scenarioId : '';
   if (!id || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return null;
   if (!/^[0-9A-Za-z]{4,6}$/.test(code)) return null;
-  if (!['A', 'B', 'C', 'D', 'R', 'N'].includes(scenarioId)) return null;
+  if (!['A', 'B', 'C', 'D', 'R', 'N', 'V'].includes(scenarioId)) return null;
 
   const out: PathLogRecord = {};
   for (const field of STRING_FIELDS) {

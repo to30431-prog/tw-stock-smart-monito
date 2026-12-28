@@ -97,7 +97,7 @@ export interface MarketClimateInfo {
   label: string;
 }
 
-export type SniperScenarioId = 'A' | 'B' | 'C' | 'D' | 'R' | 'N'; // R = 09:30 二次掃描突破；N = 對照組近失（只記錄驗門檻，不顯示橫幅）
+export type SniperScenarioId = 'A' | 'B' | 'C' | 'D' | 'R' | 'N' | 'V'; // R = 09:30 二次掃描突破；N = 對照組近失；V = V轉做多觀察（N/V 只記錄，不顯示橫幅）
 
 // 劇本 C（逆勢強勢動能・咬一口就跑）固定參數：觀察模式，累積樣本驗證中
 export const SCENARIO_C_TAKE_PROFIT_PCT = 1.5; // 快速停利 +1.5% 就走
@@ -118,6 +118,71 @@ export const RESCAN_START_ELAPSED_MINUTES = 30; // 09:30
 export const RESCAN_END_ELAPSED_MINUTES = 75; // 10:15
 export const RESCAN_MAX_BIAS_PCT = 2.2; // 乖離超過不追高（與劇本 C 紅燈一致）
 export const RESCAN_TAKE_PROFIT_PCT = 1.5;
+
+/**
+ * 勝率評分（2026-12-28 AI 議會推薦、使用者同意執行）：觸發後用核心 6 項
+ * 等權重打分（每項 0~100、總分平均），只當觀察等級累積驗證，
+ * 30 筆初步 / 100 筆中期 / 200~300 筆定案前不當進場指令、不保證獲利。
+ * 資金流入族群 App 無資料：標 unknown、以中性 50 分計，待 08:30 報告對照補標，不假造。
+ */
+export interface WinRateScoreInput {
+  scenarioId: SniperScenarioId | null;
+  estVolRatio: number | null;
+  earlyVolRatioPct: number | null;
+  biasPct: number | null;
+  openVsPrevClosePct: number | null;
+  elapsedMinutesAtTrigger: number | null;
+}
+
+export interface WinRateScoreResult {
+  winRateScore: number;
+  winRateGrade: 'high' | 'mid' | 'low';
+  scoreVolRatio: number;
+  scoreEarlyVol: number;
+  scoreBias: number;
+  scoreSectorFlow: number;
+  scoreOpen: number;
+  scoreTriggerTime: number;
+  sectorFlowTag: 'unknown';
+}
+
+export function computeWinRateScore(input: WinRateScoreInput): WinRateScoreResult {
+  const vol = input.estVolRatio;
+  const scoreVolRatio = vol === null ? 0 : vol < 1 ? 0 : vol < 2 ? 40 : vol < 3 ? 70 : vol < 5 ? 90 : 100;
+  const early = input.earlyVolRatioPct;
+  const scoreEarlyVol = early === null ? 20 : early < 5 ? 20 : early < 15 ? 50 : early <= 30 ? 80 : 100;
+  const absBias = input.biasPct === null ? null : Math.abs(input.biasPct);
+  const scoreBias = absBias === null ? 0 : absBias <= 0.8 ? 100 : absBias <= 1.5 ? 60 : absBias <= 2.2 ? 30 : 0;
+  const scoreSectorFlow = 50; // unknown 中性分
+  const open = input.openVsPrevClosePct;
+  let scoreOpen: number;
+  if (open === null) scoreOpen = 50;
+  else if (input.scenarioId === 'D') scoreOpen = open >= 1 && open <= 3 ? 100 : open > 3 && open <= 4 ? 60 : open >= 0 && open < 1 ? 60 : open > 4 ? 30 : 20;
+  else scoreOpen = open >= 0 && open <= 2 ? 100 : open >= -1 && open < 0 ? 60 : open > 2 && open <= 4 ? 60 : open > 4 ? 30 : 20;
+  const elapsed = input.elapsedMinutesAtTrigger;
+  let scoreTriggerTime: number;
+  if (elapsed === null) scoreTriggerTime = 50;
+  else if (input.scenarioId === 'R') scoreTriggerTime = elapsed < 45 ? 80 : elapsed <= 75 ? 60 : 50;
+  else scoreTriggerTime = elapsed <= 15 ? 100 : elapsed <= 30 ? 80 : 50;
+  const winRateScore = Math.round(
+    (scoreVolRatio + scoreEarlyVol + scoreBias + scoreSectorFlow + scoreOpen + scoreTriggerTime) / 6
+  );
+  return {
+    winRateScore,
+    winRateGrade: winRateScore >= 75 ? 'high' : winRateScore >= 60 ? 'mid' : 'low',
+    scoreVolRatio,
+    scoreEarlyVol,
+    scoreBias,
+    scoreSectorFlow,
+    scoreOpen,
+    scoreTriggerTime,
+    sectorFlowTag: 'unknown',
+  };
+}
+
+export function winRateGradeLabel(grade: 'high' | 'mid' | 'low' | null | undefined): string {
+  return grade === 'high' ? '高' : grade === 'mid' ? '中' : '低';
+}
 
 export interface SniperRiskCalc {
   entryPrice: number;
@@ -585,6 +650,18 @@ export interface SniperHistoryRecord {
   pathNetPnlPct?: number | null; // 扣來回成本 0.44% 後損益%（D 放空反向計算）
   pathMaxFavorablePct?: number | null; // 20 分鐘內最大有利幅度%
   pathMaxAdversePct?: number | null; // 20 分鐘內最大不利幅度%
+  // 勝率評分與 11 特徵補齊（2026-12-28 議會執行，舊紀錄無此欄位、相容讀取）
+  winRateScore?: number | null;
+  winRateGrade?: 'high' | 'mid' | 'low' | null;
+  scoreVolRatio?: number | null;
+  scoreEarlyVol?: number | null;
+  scoreBias?: number | null;
+  scoreSectorFlow?: number | null;
+  scoreOpen?: number | null;
+  scoreTriggerTime?: number | null;
+  sectorFlowTag?: string | null; // 資金流入族群：App 無資料 unknown，待 08:30 報告對照
+  newsSentimentTag?: string | null; // 消息面：App 無資料 unknown，待 08:30 報告對照
+  dayTradingRatioPct?: number | null; // 當沖占比：盤中無資料 null，不假造
 }
 
 const MAX_HISTORY_RECORDS = 200;
@@ -837,6 +914,17 @@ export function buildPathLogPayload(record: SniperHistoryRecord): Record<string,
     pathMaxFavorablePct: record.pathMaxFavorablePct ?? null,
     pathMaxAdversePct: record.pathMaxAdversePct ?? null,
     pathComplete: record.pathComplete ?? false,
+    winRateScore: record.winRateScore ?? null,
+    winRateGrade: record.winRateGrade ?? null,
+    scoreVolRatio: record.scoreVolRatio ?? null,
+    scoreEarlyVol: record.scoreEarlyVol ?? null,
+    scoreBias: record.scoreBias ?? null,
+    scoreSectorFlow: record.scoreSectorFlow ?? null,
+    scoreOpen: record.scoreOpen ?? null,
+    scoreTriggerTime: record.scoreTriggerTime ?? null,
+    sectorFlowTag: record.sectorFlowTag ?? 'unknown',
+    newsSentimentTag: record.newsSentimentTag ?? 'unknown',
+    dayTradingRatioPct: record.dayTradingRatioPct ?? null,
   };
 }
 
