@@ -30,6 +30,8 @@ import {
 import {
   classifyMarketClimate,
   clearSniperHistory,
+  computeWinRateScore,
+  winRateGradeLabel,
   DEFAULT_FEE_DISCOUNT,
   DEFAULT_MAX_LOSS_PER_TRADE_NTD,
   DEFAULT_MAX_PRICE,
@@ -108,18 +110,30 @@ function buildTriggerFeatures(item: {
   stopLossDistPct: number | null;
   nearVwapWatch?: boolean;
   scenarioCTailwindCandidate?: boolean;
+  scenarioId?: SniperHistoryRecord['scenarioId'];
 }): Partial<SniperHistoryRecord> {
   const q = item.quote;
   const prevClose = item.candidate.prevClose > 0 ? item.candidate.prevClose : q?.prevClose ?? null;
+  const openVsPrevClosePct =
+    q?.open != null && prevClose
+      ? Number((((q.open - prevClose) / prevClose) * 100).toFixed(2))
+      : null;
+  const elapsedMinutesAtTrigger = getTaipeiElapsedMarketMinutes();
+  // 勝率評分（議會推薦）：6 項等權重、觀察等級，資金族群 unknown 中性分不假造
+  const score = computeWinRateScore({
+    scenarioId: item.scenarioId ?? null,
+    estVolRatio: item.estVolRatio,
+    earlyVolRatioPct: item.earlyVolRatioPct,
+    biasPct: item.biasPct,
+    openVsPrevClosePct,
+    elapsedMinutesAtTrigger,
+  });
   return {
     biasPct: item.biasPct,
     estVolRatio: item.estVolRatio,
     earlyVolRatioPct: item.earlyVolRatioPct,
     prevDayChangePct: item.candidate.dayChangePct,
-    openVsPrevClosePct:
-      q?.open != null && prevClose
-        ? Number((((q.open - prevClose) / prevClose) * 100).toFixed(2))
-        : null,
+    openVsPrevClosePct,
     triggerChangePct: q?.changePct ?? null,
     vwapAtTrigger: q?.vwap ?? null,
     intradayAmpPct: item.intradayAmpPct,
@@ -130,8 +144,34 @@ function buildTriggerFeatures(item: {
     nearVwapWatch: item.nearVwapWatch ?? false,
     tailwindCandidate: item.scenarioCTailwindCandidate ?? false,
     quoteApproxVwap: q?.isApproxVwap ?? false,
-    elapsedMinutesAtTrigger: getTaipeiElapsedMarketMinutes(),
+    elapsedMinutesAtTrigger,
+    ...score,
+    newsSentimentTag: 'unknown',
+    dayTradingRatioPct: null,
   };
+}
+
+function winRateScoreText(item: {
+  candidate: PreMarketCandidate;
+  quote: SniperIntradayQuote | null;
+  biasPct: number | null;
+  estVolRatio: number | null;
+  earlyVolRatioPct: number | null;
+  scenarioId?: SniperHistoryRecord['scenarioId'];
+}): string {
+  const prevClose = item.candidate.prevClose > 0 ? item.candidate.prevClose : item.quote?.prevClose ?? null;
+  const score = computeWinRateScore({
+    scenarioId: item.scenarioId ?? null,
+    estVolRatio: item.estVolRatio,
+    earlyVolRatioPct: item.earlyVolRatioPct,
+    biasPct: item.biasPct,
+    openVsPrevClosePct:
+      item.quote?.open != null && prevClose
+        ? Number((((item.quote.open - prevClose) / prevClose) * 100).toFixed(2))
+        : null,
+    elapsedMinutesAtTrigger: getTaipeiElapsedMarketMinutes(),
+  });
+  return `勝率評分 ${score.winRateScore}（${winRateGradeLabel(score.winRateGrade)}・觀察等級，樣本累積中，未驗證不當進場指令）`;
 }
 
 export function DayTradeSniperTab() {
@@ -756,7 +796,7 @@ export function DayTradeSniperTab() {
       pathLow20m: winner.quote?.currentPrice ?? null,
       pathLastTrackedAtMs: Date.now(),
       pathComplete: false,
-      ...buildTriggerFeatures(winner),
+      ...buildTriggerFeatures({ ...winner, scenarioId: winner.scenarioId }),
     });
     if (changed) setHistoryRecords(records);
   }, [demoMode, winner, displayClock.phase, displayClock.taipeiDateKey, displayClock.taipeiTimeText, marketClimate]);
@@ -808,7 +848,7 @@ export function DayTradeSniperTab() {
             : item.nearVwapWatch
               ? 'near_vwap'
               : null,
-        ...buildTriggerFeatures(item),
+        ...buildTriggerFeatures({ ...item, scenarioId: item.scenarioId }),
       });
       if (changed) latestRecords = records;
     }
@@ -852,6 +892,7 @@ export function DayTradeSniperTab() {
       pathLastTrackedAtMs: Date.now(),
       pathComplete: false,
       ...buildTriggerFeatures({
+        scenarioId: 'R',
         candidate: rescanBreakout.candidate,
         quote: rescanBreakout.quote,
         biasPct: rescanBreakout.biasPct,
@@ -950,7 +991,88 @@ export function DayTradeSniperTab() {
         pathLastTrackedAtMs: Date.now(),
         pathComplete: false,
         scenarioSubtype: bias > 2.2 ? 'bias_over_2.2' : 'below_vwap_over_0.3',
-        ...buildTriggerFeatures(item),
+        ...buildTriggerFeatures({ ...item, scenarioId: 'N' }),
+      });
+      if (changed) latestRecords = records;
+    }
+    if (latestRecords) setHistoryRecords(latestRecords);
+  }, [demoMode, decision.evaluated, displayClock.phase, displayClock.taipeiDateKey, displayClock.taipeiTimeText, marketClimate]);
+
+  // V轉做多＋A觀察版記錄（2026-12-28 議會執行，只記錄不上橫幅、不改鎖定）：
+  // V：盤中跌深（低點相對昨收 ≤-2% 或曾跌破均價）後站回均價、量比≥2，09:30前為主。
+  // A近失：開低後拉回（現價>開盤）但未站穩昨收或均價，沿用N對照組加subtype。
+  // 同檔同日已觸發C/R/N者不重複記；追蹤假設進場+1.5%/-0.8%共20分鐘路徑。
+  useEffect(() => {
+    if (demoMode) return;
+    if (
+      displayClock.phase !== 'turbulence' &&
+      displayClock.phase !== 'radar_watch' &&
+      displayClock.phase !== 'golden'
+    ) {
+      return;
+    }
+    const elapsed = getTaipeiElapsedMarketMinutes();
+    const existing = loadSniperHistory();
+    const alreadyStrong = new Set(
+      existing
+        .filter((r) => r.dateKey === displayClock.taipeiDateKey && ['C', 'R', 'N'].includes(r.scenarioId ?? ''))
+        .map((r) => normalizeStockCode(r.code))
+    );
+    let latestRecords: SniperHistoryRecord[] | null = null;
+    for (const item of decision.evaluated) {
+      const q = item.quote;
+      if (!q?.currentPrice || !q.vwap || q.open === null || q.low === null) continue;
+      if (item.estVolRatio === null || item.estVolRatio < MIN_EST_VOL_RATIO) continue;
+      if (alreadyStrong.has(normalizeStockCode(item.candidate.code))) continue;
+      const prevClose = item.candidate.prevClose > 0 ? item.candidate.prevClose : q.prevClose;
+      if (!prevClose) continue;
+      const price = q.currentPrice;
+      const bias = item.biasPct;
+      if (bias === null) continue;
+      const lowVsPrevClosePct = ((q.low - prevClose) / prevClose) * 100;
+      const isVTurn =
+        elapsed <= 30 &&
+        (lowVsPrevClosePct <= -2 || q.low < q.vwap) &&
+        price >= q.vwap &&
+        bias >= 0 &&
+        bias <= 2.2 &&
+        item.scenarioId !== 'C';
+      const isANearMiss =
+        !isVTurn &&
+        q.open < prevClose &&
+        price > q.open &&
+        (price < prevClose || bias < 0) &&
+        bias >= -0.3 &&
+        bias <= 2.2;
+      if (!isVTurn && !isANearMiss) continue;
+      const { records, changed } = insertSniperHistoryRecordIfAbsent({
+        dateKey: displayClock.taipeiDateKey,
+        recordedAt: displayClock.taipeiTimeText,
+        code: item.candidate.code,
+        name: item.candidate.name,
+        scenarioId: isVTurn ? 'V' : 'N',
+        scenarioName: isVTurn
+          ? 'V轉做多｜跌深站回均價（只記錄觀察）'
+          : 'A觀察版｜開低翻紅未站穩（只記錄觀察）',
+        entryLow: null,
+        entryHigh: null,
+        stopLoss: Number((price * 0.992).toFixed(2)),
+        takeProfit: Number((price * 1.015).toFixed(2)),
+        totalScore: item.totalScore,
+        marketStatus: marketClimate?.status ?? null,
+        marketLabel: marketClimate?.label ?? null,
+        marketChangePct: marketClimate?.changePct ?? null,
+        triggerPrice: price,
+        triggeredAtMs: Date.now(),
+        pathOutcome: null,
+        pathOutcomeAt: null,
+        pathOutcomeMinutes: null,
+        pathHigh20m: price,
+        pathLow20m: price,
+        pathLastTrackedAtMs: Date.now(),
+        pathComplete: false,
+        scenarioSubtype: isVTurn ? 'v_turn' : 'a_near_miss',
+        ...buildTriggerFeatures({ ...item, scenarioId: isVTurn ? 'V' : 'N' }),
       });
       if (changed) latestRecords = records;
     }
@@ -1407,6 +1529,7 @@ export function DayTradeSniperTab() {
                   {formatPrice(item.quote?.currentPrice ?? null)}
                 </p>
                 <p className="mt-1 text-xs leading-relaxed opacity-90">{item.reason}</p>
+                <p className="mt-1 text-[11px] font-bold opacity-90">{winRateScoreText({ ...item, scenarioId: item.scenarioId })}</p>
                 <p className="mt-1 text-[11px] opacity-70">
                   {item.scenarioCTailwindCandidate
                     ? '大盤順風正式候選・不自動下單，進場與否由你決定；訊號開盤即時顯示，不等 09:10 解鎖。'
@@ -1431,6 +1554,7 @@ export function DayTradeSniperTab() {
                   {formatPrice(item.quote?.currentPrice ?? null)}
                 </p>
                 <p className="mt-1 text-xs leading-relaxed text-green-100/90">{item.reason}</p>
+                <p className="mt-1 text-[11px] font-bold text-green-100/90">{winRateScoreText({ ...item, scenarioId: item.scenarioId })}</p>
                 <p className="mt-1 text-[11px] text-green-200/70">
                   觀察模式・累積樣本驗證中，不參與勝出鎖定；訊號開盤即時顯示，不等 09:10
                   解鎖。放空須確認券源、當天必須買回不能留倉。
@@ -1452,6 +1576,9 @@ export function DayTradeSniperTab() {
               {formatPrice(rescanBreakout.entryRange.low)} ~ {formatPrice(rescanBreakout.entryRange.high)}，
               停利 {formatPrice(rescanBreakout.takeProfit)}（+1.5%），停損 {formatPrice(rescanBreakout.stopLoss)}；
               跌破均價失效，20 分鐘沒續攻就走。
+            </p>
+            <p className="mt-1 text-[11px] font-bold opacity-90">
+              {winRateScoreText({ candidate: rescanBreakout.candidate, quote: rescanBreakout.quote, biasPct: rescanBreakout.biasPct, estVolRatio: rescanBreakout.estVolRatio, earlyVolRatioPct: rescanBreakout.earlyVolRatioPct, scenarioId: 'R' })}
             </p>
             <p className="mt-1 text-[11px] opacity-70">
               觀察模式・累積樣本驗證中，不參與勝出鎖定、不自動下單{isMarketHeadwind ? '；大盤逆風，僅觀察不進場' : ''}。
@@ -2219,7 +2346,7 @@ export function DayTradeSniperTab() {
                           {rec.code} {rec.name}
                         </span>
                         <span className="rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] text-sky-300">
-                          {rec.scenarioId === 'R' ? '二次掃描' : rec.scenarioId === 'N' ? '對照組' : `劇本 ${rec.scenarioId ?? '—'}`}・總分 {rec.totalScore}
+                          {rec.scenarioId === 'R' ? '二次掃描' : rec.scenarioId === 'N' ? '對照組' : rec.scenarioId === 'V' ? 'V轉觀察' : `劇本 ${rec.scenarioId ?? '—'}`}・總分 {rec.totalScore}{rec.winRateScore != null ? `・勝率評分 ${rec.winRateScore}（${winRateGradeLabel(rec.winRateGrade)}・觀察等級，樣本累積中）` : ''}
                         </span>
                         {rec.marketLabel && (
                           <span
