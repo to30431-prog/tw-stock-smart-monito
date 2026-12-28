@@ -45,6 +45,17 @@ const MIN_TRADE_VALUE = 500_000_000; // 5 億元
 const MIN_PREV_VOLUME_LOTS = 3000; // 昨日成交張數 >= 3,000 張（過濾無量股）
 const MIN_PREV_AMPLITUDE_PCT = 3.5; // 昨日日內振幅 >= 3.5%（聚焦波動足夠的活潑標的，過濾牛皮股）
 const POOL_SIZE = 20; // 盤前候選池 20 檔，09:05 再依今日早盤量能遞補出熱門 Top 5（2026-12-22 回測：6-20 名品質不輸前 5）
+const MAX_LIMIT = 200; // limit 參數上限（盤後學習用全部名單，2026-12-28）
+
+// limit=all 回全部符合條件名單；limit=N 回前 N 檔；未帶維持預設 20，不影響現有畫面
+function parseLimitQuery(raw: string | string[] | undefined): number {
+  const text = Array.isArray(raw) ? raw[0] : raw;
+  if (!text) return POOL_SIZE;
+  if (text.trim().toLowerCase() === 'all') return MAX_LIMIT;
+  const num = Number(text);
+  if (!Number.isFinite(num) || num <= 0) return POOL_SIZE;
+  return Math.min(Math.floor(num), MAX_LIMIT);
+}
 
 function parseNumber(raw: unknown): number | null {
   if (typeof raw === 'number') {
@@ -379,7 +390,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return b.amountBillion - a.amountBillion;
   });
 
-  const top5 = qualified.slice(0, POOL_SIZE).map((item, idx) => ({
+  const limit = parseLimitQuery(req.query.limit);
+  const top5 = qualified.slice(0, limit).map((item, idx) => ({
     rank: idx + 1,
     market: item.market,
     code: item.code,
