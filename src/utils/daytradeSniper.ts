@@ -97,7 +97,7 @@ export interface MarketClimateInfo {
   label: string;
 }
 
-export type SniperScenarioId = 'A' | 'B' | 'C' | 'D';
+export type SniperScenarioId = 'A' | 'B' | 'C' | 'D' | 'R'; // R = 09:30 二次掃描突破（觀察模式）
 
 // 劇本 C（逆勢強勢動能・咬一口就跑）固定參數：觀察模式，累積樣本驗證中
 export const SCENARIO_C_TAKE_PROFIT_PCT = 1.5; // 快速停利 +1.5% 就走
@@ -108,7 +108,15 @@ export const SCENARIO_D_TAKE_PROFIT_PCT = 1.5; // 回補停利 -1.5% 就回補
 export const SCENARIO_D_MAX_STOP_DIST_PCT = 0.8; // 停損上限 +0.8%（或站回均價，取較低者）
 export const SCENARIO_D_MAX_NEGATIVE_BIAS_PCT = 2.2; // 防追殺：乖離低於 -2.2% 不給 D
 export const SCENARIO_C_NEAR_VWAP_TOLERANCE_PCT = 0.3; // 均價附近觀察：跌破均價但乖離在 -0.3% 內不淘汰（對照組擋錯3筆、擋對1筆）
-export const PATH_TRACKING_WINDOW_MINUTES = 20; // 劇本 C/D 觸發後路徑追蹤窗（咬一口就跑的時間停損）
+export const PATH_TRACKING_WINDOW_MINUTES = 20; // 劇本 C/D/R 觸發後路徑追蹤窗（咬一口就跑的時間停損）
+
+// 09:30 二次掃描（2026-12-28 新增）：候選池 09:05 遞補後固定，09:12 後才突破均價
+// 爆量的「開低後衝」型態原本抓不到（瑞祺電通開低衝漲停為第一例）。
+// 09:30–10:15 黃金窗內持續評估候選池 20 檔，觀察模式、不參與勝出鎖定、不自動下單。
+export const RESCAN_START_ELAPSED_MINUTES = 30; // 09:30
+export const RESCAN_END_ELAPSED_MINUTES = 75; // 10:15
+export const RESCAN_MAX_BIAS_PCT = 2.2; // 乖離超過不追高（與劇本 C 紅燈一致）
+export const RESCAN_TAKE_PROFIT_PCT = 1.5;
 
 export interface SniperRiskCalc {
   entryPrice: number;
@@ -651,7 +659,7 @@ export function applyPathTrackingToRecord(
   nowMs: number,
   outcomeAtText: string
 ): SniperHistoryRecord {
-  if (record.scenarioId !== 'C' && record.scenarioId !== 'D') return record;
+  if (record.scenarioId !== 'C' && record.scenarioId !== 'D' && record.scenarioId !== 'R') return record;
   if (record.pathComplete || record.pathOutcome) return record;
   if (!record.triggeredAtMs || currentPrice === null || currentPrice === undefined || !Number.isFinite(currentPrice) || currentPrice <= 0) {
     return record;
@@ -679,14 +687,13 @@ export function applyPathTrackingToRecord(
     pathLastTrackedAtMs: nowMs,
   };
 
-  const hitTakeProfit =
-    record.scenarioId === 'C'
-      ? currentPrice >= record.takeProfit
-      : currentPrice <= record.takeProfit;
-  const hitStopLoss =
-    record.scenarioId === 'C'
-      ? currentPrice <= record.stopLoss
-      : currentPrice >= record.stopLoss;
+  const isLong = record.scenarioId === 'C' || record.scenarioId === 'R';
+  const hitTakeProfit = isLong
+    ? currentPrice >= record.takeProfit
+    : currentPrice <= record.takeProfit;
+  const hitStopLoss = isLong
+    ? currentPrice <= record.stopLoss
+    : currentPrice >= record.stopLoss;
 
   if (withinWindow && (hitTakeProfit || hitStopLoss)) {
     next.pathOutcome = hitTakeProfit ? 'take_profit' : 'stop_loss';
@@ -702,7 +709,7 @@ export function applyPathTrackingToRecord(
   return next;
 }
 
-/** 用最新報價批次更新所有未完成的 C/D 路徑紀錄，回傳是否有變動。 */
+/** 用最新報價批次更新所有未完成的 C/D/R 路徑紀錄，回傳是否有變動。 */
 export function updateSniperHistoryPaths(
   records: SniperHistoryRecord[],
   quotesMap: Record<string, SniperIntradayQuote>,
@@ -1196,6 +1203,85 @@ export function calculateDaytradeRisk(
     maxLossNtd,
     estNetProfitNtd,
   };
+}
+
+
+export interface RescanBreakout {
+  candidate: PreMarketCandidate;
+  quote: SniperIntradayQuote;
+  biasPct: number;
+  estVolRatio: number;
+  earlyVolRatioPct: number | null;
+  entryRange: { low: number; high: number };
+  stopLoss: number;
+  takeProfit: number;
+  strengthScore: number;
+}
+
+/**
+ * 09:30 二次掃描突破判定（純函式，可模擬驗證）：
+ * 09:30–10:15 內評估候選池 20 檔，找「09:12 後突破均價」型態——
+ * 現價站上均價、乖離 0%～2.2%（超過不追）、現價高於開盤、預估量比 >= 2.0。
+ * 排除已觸發劇本 C 者避免重複橫幅；最多回傳最強 1 檔（量比為主、早盤量佔昨量為輔）。
+ * 觀察區間回測均價附近（均價～均價+0.3%，不超過現價）；停利 +1.5%；
+ * 停損取均價與現價 -0.8% 較高者，但距離至少 0.5%（太貼易被掃）、至多 0.8%。
+ */
+export function evaluateRescanBreakout(
+  candidates: PreMarketCandidate[],
+  quotesMap: Record<string, SniperIntradayQuote>,
+  elapsedMins: number,
+  excludedCodes: ReadonlySet<string> = new Set()
+): RescanBreakout | null {
+  if (elapsedMins < RESCAN_START_ELAPSED_MINUTES || elapsedMins > RESCAN_END_ELAPSED_MINUTES) {
+    return null;
+  }
+  let best: RescanBreakout | null = null;
+  for (const candidate of candidates.slice(0, 20)) {
+    const code = normalizeStockCode(candidate.code);
+    if (excludedCodes.has(code)) continue;
+    const quote = quotesMap[code] ?? null;
+    if (
+      !quote ||
+      quote.currentPrice === null ||
+      quote.open === null ||
+      quote.vwap === null ||
+      quote.vwap <= 0 ||
+      quote.volumeLots === null ||
+      candidate.prevVolumeLots <= 0
+    ) {
+      continue;
+    }
+    const { currentPrice, open, vwap } = quote;
+    if (currentPrice < vwap || currentPrice <= open) continue;
+    const biasPct = Number((((currentPrice - vwap) / vwap) * 100).toFixed(2));
+    if (biasPct < 0 || biasPct > RESCAN_MAX_BIAS_PCT) continue;
+    const estVolRatio = Number(
+      (((quote.volumeLots / Math.max(1, elapsedMins)) * 270) / candidate.prevVolumeLots).toFixed(2)
+    );
+    if (estVolRatio < MIN_EST_VOL_RATIO) continue;
+    const earlyVolRatioPct = Number(((quote.volumeLots / candidate.prevVolumeLots) * 100).toFixed(1));
+    const strengthScore = estVolRatio * 10 + Math.min(earlyVolRatioPct, 60) / 6;
+    const stopLossRaw = Math.min(
+      Math.max(vwap, currentPrice * 0.992),
+      currentPrice * 0.995
+    );
+    const item: RescanBreakout = {
+      candidate,
+      quote,
+      biasPct,
+      estVolRatio,
+      earlyVolRatioPct,
+      entryRange: {
+        low: roundTwStockPrice(vwap),
+        high: roundTwStockPrice(Math.min(currentPrice, vwap * 1.003)),
+      },
+      stopLoss: roundTwStockPrice(stopLossRaw),
+      takeProfit: roundTwStockPrice(currentPrice * (1 + RESCAN_TAKE_PROFIT_PCT / 100)),
+      strengthScore,
+    };
+    if (!best || item.strengthScore > best.strengthScore) best = item;
+  }
+  return best;
 }
 
 /**

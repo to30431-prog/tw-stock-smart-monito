@@ -38,6 +38,8 @@ import {
   DEFAULT_MIN_STOPLOSS_DIST_PCT,
   DEFAULT_SNIPER_SETTINGS,
   evaluateAt0905,
+  evaluateRescanBreakout,
+  getTaipeiElapsedMarketMinutes,
   fetchMarketClimateThrottled,
   fetchPreMarketTop5,
   fetchSniperFugleQuotes,
@@ -341,6 +343,22 @@ export function DayTradeSniperTab() {
     () => decision.evaluated.filter((item) => item.scenarioId === 'D' && item.status === 'watching'),
     [decision.evaluated]
   );
+
+  // 09:30 二次掃描突破（觀察模式）：09:30–10:15 評估候選池 20 檔，
+  // 找 09:12 後才突破均價爆量者；已觸發劇本 C 者排除，避免重複橫幅；最多 1 檔。
+  const rescanBreakout = useMemo(() => {
+    if (demoMode) return null;
+    const excluded = new Set(
+      scenarioCWatching.map((item) => normalizeStockCode(item.candidate.code))
+    );
+    return evaluateRescanBreakout(
+      candidates,
+      quotesMap,
+      getTaipeiElapsedMarketMinutes(),
+      excluded
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [demoMode, candidates, quotesMap, scenarioCWatching, clock.taipeiTimeText]);
 
   // Demo 模式預設模擬 09:10 已解鎖狀態（並支援切換檢視 09:05 觀察期）
   const displayClock: TacticalClockState = useMemo(() => {
@@ -745,12 +763,44 @@ export function DayTradeSniperTab() {
     marketClimate,
   ]);
 
-  // 劇本 C/D 路徑追蹤：每次報價更新時，追蹤觸發後 20 分鐘最高/最低與先到停利/停損，
+  // 二次掃描歷史紀錄：第一次觸發存觸發價位（劇本 R），之後不覆蓋，路徑比照 C 追蹤。
+  useEffect(() => {
+    if (demoMode || !rescanBreakout) return;
+    if (displayClock.phase !== 'golden') return;
+    const { records, changed } = insertSniperHistoryRecordIfAbsent({
+      dateKey: displayClock.taipeiDateKey,
+      recordedAt: displayClock.taipeiTimeText,
+      code: rescanBreakout.candidate.code,
+      name: rescanBreakout.candidate.name,
+      scenarioId: 'R',
+      scenarioName: '二次掃描｜09:30後突破均價・咬一口就跑',
+      entryLow: rescanBreakout.entryRange.low,
+      entryHigh: rescanBreakout.entryRange.high,
+      stopLoss: rescanBreakout.stopLoss,
+      takeProfit: rescanBreakout.takeProfit,
+      totalScore: rescanBreakout.candidate.preScore,
+      marketStatus: marketClimate?.status ?? null,
+      marketLabel: marketClimate?.label ?? null,
+      marketChangePct: marketClimate?.changePct ?? null,
+      triggerPrice: rescanBreakout.quote.currentPrice,
+      triggeredAtMs: Date.now(),
+      pathOutcome: null,
+      pathOutcomeAt: null,
+      pathOutcomeMinutes: null,
+      pathHigh20m: rescanBreakout.quote.currentPrice,
+      pathLow20m: rescanBreakout.quote.currentPrice,
+      pathLastTrackedAtMs: Date.now(),
+      pathComplete: false,
+    });
+    if (changed) setHistoryRecords(records);
+  }, [demoMode, rescanBreakout, displayClock.phase, displayClock.taipeiDateKey, displayClock.taipeiTimeText, marketClimate]);
+
+  // 劇本 C/D/R 路徑追蹤：每次報價更新時，追蹤觸發後 20 分鐘最高/最低與先到停利/停損，
   // 結果回寫同一筆歷史紀錄。App 沒開或沒報價時不追蹤，欄位留空不假造。
   useEffect(() => {
     if (demoMode) return;
     const stored = loadSniperHistory();
-    if (!stored.some((rec) => (rec.scenarioId === 'C' || rec.scenarioId === 'D') && !rec.pathComplete && rec.triggeredAtMs)) {
+    if (!stored.some((rec) => (rec.scenarioId === 'C' || rec.scenarioId === 'D' || rec.scenarioId === 'R') && !rec.pathComplete && rec.triggeredAtMs)) {
       return;
     }
     const { records, changed } = updateSniperHistoryPaths(
@@ -1238,6 +1288,25 @@ export function DayTradeSniperTab() {
                 </p>
               </div>
             ))}
+          </div>
+        )}
+
+        {rescanBreakout && (
+          <div className="mb-4 rounded-xl border-2 border-sky-400/70 bg-sky-950/50 p-3.5 text-sky-100">
+            <p className="text-sm font-black text-sky-200">
+              🔎 二次掃描突破{isMarketHeadwind ? '（逆風觀察）' : ''}：{rescanBreakout.candidate.code}{' '}
+              {rescanBreakout.candidate.name} 現價 {formatPrice(rescanBreakout.quote.currentPrice)}
+              （乖離 +{rescanBreakout.biasPct.toFixed(2)}%・量比 {rescanBreakout.estVolRatio.toFixed(2)}x）
+            </p>
+            <p className="mt-1 text-xs leading-relaxed opacity-90">
+              09:30 後突破均價 {formatPrice(rescanBreakout.quote.vwap)} 且爆量。觀察區間回測均價附近{' '}
+              {formatPrice(rescanBreakout.entryRange.low)} ~ {formatPrice(rescanBreakout.entryRange.high)}，
+              停利 {formatPrice(rescanBreakout.takeProfit)}（+1.5%），停損 {formatPrice(rescanBreakout.stopLoss)}；
+              跌破均價失效，20 分鐘沒續攻就走。
+            </p>
+            <p className="mt-1 text-[11px] opacity-70">
+              觀察模式・累積樣本驗證中，不參與勝出鎖定、不自動下單{isMarketHeadwind ? '；大盤逆風，僅觀察不進場' : ''}。
+            </p>
           </div>
         )}
 
@@ -2001,7 +2070,7 @@ export function DayTradeSniperTab() {
                           {rec.code} {rec.name}
                         </span>
                         <span className="rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] text-sky-300">
-                          劇本 {rec.scenarioId ?? '—'}・總分 {rec.totalScore}
+                          {rec.scenarioId === 'R' ? '二次掃描' : `劇本 ${rec.scenarioId ?? '—'}`}・總分 {rec.totalScore}
                         </span>
                         {rec.marketLabel && (
                           <span
@@ -2026,7 +2095,7 @@ export function DayTradeSniperTab() {
                           ? `${formatPrice(rec.entryLow)} ~ ${formatPrice(rec.entryHigh)}`
                           : '—'}{' '}
                         ｜ 停損 {formatPrice(rec.stopLoss)} ｜ 停利 {formatPrice(rec.takeProfit)}
-                        {(rec.scenarioId === 'C' || rec.scenarioId === 'D') && (
+                        {(rec.scenarioId === 'C' || rec.scenarioId === 'D' || rec.scenarioId === 'R') && (
                           <span
                             className={
                               rec.pathOutcome === 'take_profit'
