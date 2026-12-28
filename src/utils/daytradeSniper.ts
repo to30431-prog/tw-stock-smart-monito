@@ -97,7 +97,7 @@ export interface MarketClimateInfo {
   label: string;
 }
 
-export type SniperScenarioId = 'A' | 'B' | 'C' | 'D' | 'R'; // R = 09:30 二次掃描突破（觀察模式）
+export type SniperScenarioId = 'A' | 'B' | 'C' | 'D' | 'R' | 'N'; // R = 09:30 二次掃描突破；N = 對照組近失（只記錄驗門檻，不顯示橫幅）
 
 // 劇本 C（逆勢強勢動能・咬一口就跑）固定參數：觀察模式，累積樣本驗證中
 export const SCENARIO_C_TAKE_PROFIT_PCT = 1.5; // 快速停利 +1.5% 就走
@@ -108,7 +108,8 @@ export const SCENARIO_D_TAKE_PROFIT_PCT = 1.5; // 回補停利 -1.5% 就回補
 export const SCENARIO_D_MAX_STOP_DIST_PCT = 0.8; // 停損上限 +0.8%（或站回均價，取較低者）
 export const SCENARIO_D_MAX_NEGATIVE_BIAS_PCT = 2.2; // 防追殺：乖離低於 -2.2% 不給 D
 export const SCENARIO_C_NEAR_VWAP_TOLERANCE_PCT = 0.3; // 均價附近觀察：跌破均價但乖離在 -0.3% 內不淘汰（對照組擋錯3筆、擋對1筆）
-export const PATH_TRACKING_WINDOW_MINUTES = 20; // 劇本 C/D/R 觸發後路徑追蹤窗（咬一口就跑的時間停損）
+export const PATH_TRACKING_WINDOW_MINUTES = 20;
+export const ROUND_TRIP_COST_PCT = 0.44; // 來回成本%（手續費+當沖稅，未計折扣），勝率期望值口徑 // 劇本 C/D/R 觸發後路徑追蹤窗（咬一口就跑的時間停損）
 
 // 09:30 二次掃描（2026-12-28 新增）：候選池 09:05 遞補後固定，09:12 後才突破均價
 // 爆量的「開低後衝」型態原本抓不到（瑞祺電通開低衝漲停為第一例）。
@@ -560,6 +561,30 @@ export interface SniperHistoryRecord {
   pathLow20m?: number | null;
   pathLastTrackedAtMs?: number | null;
   pathComplete?: boolean;
+  // 分組分析欄位（2026-12-28 檢討補齊，舊紀錄無此欄位、相容讀取）：
+  // 沒有這些欄位就無法依量比/乖離/前日漲幅/大盤方向分組算勝率。
+  biasPct?: number | null; // 觸發時距均價乖離%
+  estVolRatio?: number | null; // 觸發時預估量比
+  earlyVolRatioPct?: number | null; // 早盤量佔昨量%
+  prevDayChangePct?: number | null; // 前日漲幅%
+  openVsPrevClosePct?: number | null; // 開盤 vs 昨收%
+  triggerChangePct?: number | null; // 觸發時漲跌%
+  vwapAtTrigger?: number | null;
+  intradayAmpPct?: number | null; // 觸發時當日振幅%
+  stopLossDistPct?: number | null;
+  preScore?: number | null;
+  candidateRank?: number | null;
+  isEtf?: boolean; // ETF 波動小、1.5% 停利常到不了，分開統計
+  nearVwapWatch?: boolean;
+  tailwindCandidate?: boolean;
+  scenarioSubtype?: string | null; // D1/D2 或對照組差哪一項
+  quoteApproxVwap?: boolean; // 均價是否為備援近似值（判讀品質標記）
+  elapsedMinutesAtTrigger?: number | null;
+  // 路徑結果補齊（2026-12-28）：出場價與扣成本損益，勝率與期望值直接可算
+  pathOutcomePrice?: number | null; // 先碰停利/停損當下價，或 20 分鐘時間停損價
+  pathNetPnlPct?: number | null; // 扣來回成本 0.44% 後損益%（D 放空反向計算）
+  pathMaxFavorablePct?: number | null; // 20 分鐘內最大有利幅度%
+  pathMaxAdversePct?: number | null; // 20 分鐘內最大不利幅度%
 }
 
 const MAX_HISTORY_RECORDS = 200;
@@ -659,7 +684,7 @@ export function applyPathTrackingToRecord(
   nowMs: number,
   outcomeAtText: string
 ): SniperHistoryRecord {
-  if (record.scenarioId !== 'C' && record.scenarioId !== 'D' && record.scenarioId !== 'R') return record;
+  if (!record.scenarioId) return record;
   if (record.pathComplete || record.pathOutcome) return record;
   if (!record.triggeredAtMs || currentPrice === null || currentPrice === undefined || !Number.isFinite(currentPrice) || currentPrice <= 0) {
     return record;
@@ -687,7 +712,7 @@ export function applyPathTrackingToRecord(
     pathLastTrackedAtMs: nowMs,
   };
 
-  const isLong = record.scenarioId === 'C' || record.scenarioId === 'R';
+  const isLong = record.scenarioId !== 'D';
   const hitTakeProfit = isLong
     ? currentPrice >= record.takeProfit
     : currentPrice <= record.takeProfit;
@@ -700,11 +725,27 @@ export function applyPathTrackingToRecord(
     next.pathOutcomeAt = outcomeAtText;
     next.pathOutcomeMinutes = Number(elapsedMinutes.toFixed(1));
     next.pathComplete = true;
+    next.pathOutcomePrice = currentPrice;
   } else if (elapsedMinutes >= PATH_TRACKING_WINDOW_MINUTES && gapMs <= 90000) {
     next.pathOutcome = 'time_stop';
     next.pathOutcomeAt = outcomeAtText;
     next.pathOutcomeMinutes = PATH_TRACKING_WINDOW_MINUTES;
     next.pathComplete = true;
+    next.pathOutcomePrice = currentPrice; // 時間停損出場價（舊紀錄缺此欄位導致無法算損益）
+  }
+  if (next.pathComplete && record.triggerPrice && next.pathOutcomePrice) {
+    const grossPct = isLong
+      ? ((next.pathOutcomePrice - record.triggerPrice) / record.triggerPrice) * 100
+      : ((record.triggerPrice - next.pathOutcomePrice) / record.triggerPrice) * 100;
+    next.pathNetPnlPct = Number((grossPct - ROUND_TRIP_COST_PCT).toFixed(2));
+    const high = next.pathHigh20m ?? record.triggerPrice;
+    const low = next.pathLow20m ?? record.triggerPrice;
+    next.pathMaxFavorablePct = Number(
+      (((isLong ? high : record.triggerPrice) - (isLong ? record.triggerPrice : low)) / record.triggerPrice * 100).toFixed(2)
+    );
+    next.pathMaxAdversePct = Number(
+      (((isLong ? record.triggerPrice : high) - (isLong ? low : record.triggerPrice)) / record.triggerPrice * 100).toFixed(2)
+    );
   }
   return next;
 }
@@ -732,6 +773,114 @@ export function clearSniperHistory(): void {
   } catch {
     // ignore storage errors
   }
+}
+
+/**
+ * 路徑結果雲端上傳（2026-12-28 使用者同意）：歷史紀錄原本只存手機 localStorage，
+ * 助理讀不到、勝率算不出來。觸發與路徑結果經自家 /api/path-log 上傳雲端共用空間，
+ * 只含公開行情與 App 訊號，絕不含帳號、持股或實際交易。上傳失敗不影響 App 使用，
+ * 下次報價更新會重試（以 dateKey+code+scenarioId+outcome 為去重鍵）。
+ */
+export const PATH_LOG_ENDPOINT = '/api/path-log';
+const STORAGE_KEY_PATH_LOG_SYNCED = 'tw_stock_sniper_path_log_synced_v1';
+
+export function pathLogRecordId(record: SniperHistoryRecord): string {
+  return `${record.dateKey}|${normalizeStockCode(record.code)}|${record.scenarioId ?? 'none'}`;
+}
+
+export function pathLogSyncKey(record: SniperHistoryRecord): string {
+  return `${pathLogRecordId(record)}|${record.pathOutcome ?? 'pending'}`;
+}
+
+export function buildPathLogPayload(record: SniperHistoryRecord): Record<string, unknown> {
+  return {
+    id: pathLogRecordId(record),
+    dateKey: record.dateKey,
+    recordedAt: record.recordedAt,
+    code: normalizeStockCode(record.code),
+    name: record.name,
+    scenarioId: record.scenarioId,
+    scenarioName: record.scenarioName,
+    scenarioSubtype: record.scenarioSubtype ?? null,
+    entryLow: record.entryLow,
+    entryHigh: record.entryHigh,
+    stopLoss: record.stopLoss,
+    takeProfit: record.takeProfit,
+    totalScore: record.totalScore,
+    marketStatus: record.marketStatus,
+    marketChangePct: record.marketChangePct,
+    triggerPrice: record.triggerPrice ?? null,
+    triggeredAtMs: record.triggeredAtMs ?? null,
+    biasPct: record.biasPct ?? null,
+    estVolRatio: record.estVolRatio ?? null,
+    earlyVolRatioPct: record.earlyVolRatioPct ?? null,
+    prevDayChangePct: record.prevDayChangePct ?? null,
+    openVsPrevClosePct: record.openVsPrevClosePct ?? null,
+    triggerChangePct: record.triggerChangePct ?? null,
+    vwapAtTrigger: record.vwapAtTrigger ?? null,
+    intradayAmpPct: record.intradayAmpPct ?? null,
+    stopLossDistPct: record.stopLossDistPct ?? null,
+    preScore: record.preScore ?? null,
+    candidateRank: record.candidateRank ?? null,
+    isEtf: record.isEtf ?? false,
+    nearVwapWatch: record.nearVwapWatch ?? false,
+    tailwindCandidate: record.tailwindCandidate ?? false,
+    quoteApproxVwap: record.quoteApproxVwap ?? false,
+    elapsedMinutesAtTrigger: record.elapsedMinutesAtTrigger ?? null,
+    pathOutcome: record.pathOutcome ?? null,
+    pathOutcomeAt: record.pathOutcomeAt ?? null,
+    pathOutcomeMinutes: record.pathOutcomeMinutes ?? null,
+    pathOutcomePrice: record.pathOutcomePrice ?? null,
+    pathNetPnlPct: record.pathNetPnlPct ?? null,
+    pathHigh20m: record.pathHigh20m ?? null,
+    pathLow20m: record.pathLow20m ?? null,
+    pathMaxFavorablePct: record.pathMaxFavorablePct ?? null,
+    pathMaxAdversePct: record.pathMaxAdversePct ?? null,
+    pathComplete: record.pathComplete ?? false,
+  };
+}
+
+function loadPathLogSyncedKeys(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY_PATH_LOG_SYNCED);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    return new Set(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function savePathLogSyncedKeys(keys: Set<string>): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEY_PATH_LOG_SYNCED, JSON.stringify([...keys].slice(-500)));
+  } catch {
+    // ignore
+  }
+}
+
+/** 把尚未上傳（或路徑結果剛出來）的紀錄上傳雲端；回傳成功筆數。失敗靜默、下次重試。 */
+export async function syncPathLogToCloud(records: SniperHistoryRecord[]): Promise<number> {
+  const synced = loadPathLogSyncedKeys();
+  let uploaded = 0;
+  for (const record of records) {
+    if (!record.scenarioId || !record.triggeredAtMs) continue;
+    const key = pathLogSyncKey(record);
+    if (synced.has(key)) continue;
+    try {
+      const res = await fetch(PATH_LOG_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildPathLogPayload(record)),
+      });
+      if (!res.ok) continue;
+      synced.add(key);
+      uploaded += 1;
+    } catch {
+      // 網路失敗不擋畫面，下次報價更新重試
+    }
+  }
+  if (uploaded > 0) savePathLogSyncedKeys(synced);
+  return uploaded;
 }
 
 /**
