@@ -639,6 +639,57 @@ function parseSymbolsQuery(rawSymbols: string): ParsedTarget[] {
   return parsed.slice(0, 40);
 }
 
+// 富果免費方案日內行情 60 次/分鐘：候選池 20 檔每 25 秒共用一份請求
+// = 約 48 次/分鐘，手機＋電腦兩邊同時開也共用快取，不會被限流。
+// 快取為模組層級 Map，只在同一個 Vercel instance 內有效（多 instance 時
+// 各自快取，總量可能略高，但仍遠低於無快取的 240 次/分鐘）。
+const CACHE_TTL_MS = 25_000;
+interface CachedPayload {
+  body: Record<string, unknown>;
+  fetchedAt: number;
+}
+const payloadCache = new Map<string, CachedPayload>();
+const inFlight = new Map<string, Promise<Record<string, unknown>>>();
+
+async function fetchQuotesPayload(
+  targets: ReturnType<typeof parseSymbolsQuery>
+): Promise<Record<string, unknown>> {
+  const updatedAt = new Date().toISOString();
+  // 第一層（主力）：Fugle 即時報價 API
+  const apiKey = (process.env.FUGLE_API_KEY || process.env.VITE_FUGLE_API_KEY || '').trim();
+  const tier1 = await fetchTier1Fugle(targets, apiKey);
+  if (!tier1.shouldFallback && Object.keys(tier1.quotes).length > 0) {
+    return {
+      configured: true,
+      source: 'Fugle' satisfies RealtimeQuoteSource,
+      updatedAt,
+      quotes: tier1.quotes,
+    };
+  }
+  // 第二層（第一備援）：證交所 MIS 官方即時報價（單次打包請求）
+  const tier2Quotes = await fetchTier2Mis(targets);
+  if (tier2Quotes && Object.keys(tier2Quotes).length > 0) {
+    return {
+      configured: true,
+      source: 'MIS備援' satisfies RealtimeQuoteSource,
+      updatedAt,
+      quotes: tier2Quotes,
+    };
+  }
+  // 第三層（第二備援）：Yahoo Finance API
+  const tier3Quotes = await fetchTier3Yahoo(targets);
+  if (Object.keys(tier3Quotes).length > 0) {
+    return {
+      configured: true,
+      source: 'Yahoo備援' satisfies RealtimeQuoteSource,
+      updatedAt,
+      quotes: tier3Quotes,
+    };
+  }
+  // 三層皆失敗時安全回傳空報價，不直接拋 500 給前端
+  return { configured: false, source: 'none', updatedAt, quotes: {} };
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -649,60 +700,44 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     : String(req.query.symbols ?? '');
 
   const targets = parseSymbolsQuery(rawSymbols);
-  const updatedAt = new Date().toISOString();
 
   if (targets.length === 0) {
     res.status(200).json({
       configured: true,
       source: 'Fugle',
-      updatedAt,
+      updatedAt: new Date().toISOString(),
       quotes: {},
     });
     return;
   }
 
-  // 第一層（主力）：Fugle 即時報價 API
-  const apiKey = (process.env.FUGLE_API_KEY || process.env.VITE_FUGLE_API_KEY || '').trim();
-  const tier1 = await fetchTier1Fugle(targets, apiKey);
-  if (!tier1.shouldFallback && Object.keys(tier1.quotes).length > 0) {
-    res.status(200).json({
-      configured: true,
-      source: 'Fugle' satisfies RealtimeQuoteSource,
-      updatedAt,
-      quotes: tier1.quotes,
-    });
+  const cacheKey = targets
+    .map((t) => `${t.market ?? ''}:${t.code}`)
+    .sort()
+    .join(',');
+  const now = Date.now();
+  const cached = payloadCache.get(cacheKey);
+  if (cached && now - cached.fetchedAt < CACHE_TTL_MS) {
+    res.status(200).json({ ...cached.body, cached: true });
     return;
   }
 
-  // 第二層（第一備援）：證交所 MIS 官方即時報價（單次打包請求）
-  const tier2Quotes = await fetchTier2Mis(targets);
-  if (tier2Quotes && Object.keys(tier2Quotes).length > 0) {
-    res.status(200).json({
-      configured: true,
-      source: 'MIS備援' satisfies RealtimeQuoteSource,
-      updatedAt,
-      quotes: tier2Quotes,
-    });
-    return;
+  let pending = inFlight.get(cacheKey);
+  if (!pending) {
+    pending = fetchQuotesPayload(targets)
+      .then((body) => {
+        // 空報價不快取，下次請求立即重試
+        if (body.configured) {
+          payloadCache.set(cacheKey, { body, fetchedAt: Date.now() });
+        }
+        return body;
+      })
+      .finally(() => {
+        inFlight.delete(cacheKey);
+      });
+    inFlight.set(cacheKey, pending);
   }
 
-  // 第三層（第二備援）：Yahoo Finance API
-  const tier3Quotes = await fetchTier3Yahoo(targets);
-  if (Object.keys(tier3Quotes).length > 0) {
-    res.status(200).json({
-      configured: true,
-      source: 'Yahoo備援' satisfies RealtimeQuoteSource,
-      updatedAt,
-      quotes: tier3Quotes,
-    });
-    return;
-  }
-
-  // 三層皆失敗時安全回傳空報價，不直接拋 500 給前端
-  res.status(200).json({
-    configured: false,
-    source: 'none',
-    updatedAt,
-    quotes: {},
-  });
+  const body = await pending;
+  res.status(200).json({ ...body, cached: false });
 }

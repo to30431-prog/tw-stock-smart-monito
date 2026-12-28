@@ -94,7 +94,7 @@ import {
 
 const MAX_DAILY_TRADES = 2;
 const CIRCUIT_BREAKER_LOSSES = 2;
-const POLL_INTERVAL_MS = 10000; // 10 秒輪詢（限流保護：Top 5 ≈ 30 次/分）
+const POLL_INTERVAL_MS = 15000; // 15 秒輪詢（富果免費60次/分，server端25秒快取共用，兩邊同時開不超額）
 
 /**
  * 分組分析欄位（2026-12-28 檢討補齊）：觸發當下把量比/乖離/前日漲幅/開盤型態
