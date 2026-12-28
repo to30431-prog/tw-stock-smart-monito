@@ -171,6 +171,12 @@ async function fetchSingleFugleQuote(
   }
 }
 
+// 富果免費額度保護：同組 symbols 25 秒共用快取＋in-flight 去重
+// （模組層級 Map，僅同一個 Vercel instance 內有效）
+const CACHE_TTL_MS = 25_000;
+const payloadCache = new Map<string, { body: Record<string, unknown>; fetchedAt: number }>();
+const inFlight = new Map<string, Promise<Record<string, unknown>>>();
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -223,21 +229,45 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   // 單次上限保護（避免誤傳過多代號）
   const limitedTargets = parsedTargets.slice(0, 40);
-  const settled = await Promise.allSettled(
-    limitedTargets.map((t) => fetchSingleFugleQuote(t.code, t.market, apiKey))
-  );
 
-  const quotes: Record<string, NormalizedFugleQuote> = {};
-  for (const item of settled) {
-    if (item.status === 'fulfilled' && item.value) {
-      quotes[item.value.code] = item.value;
-    }
+  const cacheKey = limitedTargets
+    .map((t) => `${t.market ?? ''}:${t.code}`)
+    .sort()
+    .join(',');
+  const cached = payloadCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+    res.status(200).json({ ...cached.body, cached: true });
+    return;
   }
 
-  res.status(200).json({
-    configured: true,
-    source: 'fugle',
-    updatedAt: new Date().toISOString(),
-    quotes,
-  });
+  let pending = inFlight.get(cacheKey);
+  if (!pending) {
+    pending = (async (): Promise<Record<string, unknown>> => {
+      const settled = await Promise.allSettled(
+        limitedTargets.map((t) => fetchSingleFugleQuote(t.code, t.market, apiKey))
+      );
+      const quotes: Record<string, NormalizedFugleQuote> = {};
+      for (const item of settled) {
+        if (item.status === 'fulfilled' && item.value) {
+          quotes[item.value.code] = item.value;
+        }
+      }
+      const body: Record<string, unknown> = {
+        configured: true,
+        source: 'fugle',
+        updatedAt: new Date().toISOString(),
+        quotes,
+      };
+      if (Object.keys(quotes).length > 0) {
+        payloadCache.set(cacheKey, { body, fetchedAt: Date.now() });
+      }
+      return body;
+    })().finally(() => {
+      inFlight.delete(cacheKey);
+    });
+    inFlight.set(cacheKey, pending);
+  }
+
+  const body = await pending;
+  res.status(200).json({ ...body, cached: false });
 }
