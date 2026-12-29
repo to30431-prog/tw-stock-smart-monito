@@ -141,6 +141,14 @@ function buildTriggerFeatures(item: {
     preScore: item.candidate.preScore,
     candidateRank: item.candidate.rank,
     isEtf: /^00/.test(normalizeStockCode(item.candidate.code)),
+    excludeFromStats:
+      /^00/.test(normalizeStockCode(item.candidate.code)) ||
+      (item.stopLossDistPct ?? 0) > 1.2,
+    excludeReason: /^00/.test(normalizeStockCode(item.candidate.code))
+      ? 'ETF'
+      : (item.stopLossDistPct ?? 0) > 1.2
+        ? '停損距>1.2%'
+        : null,
     nearVwapWatch: item.nearVwapWatch ?? false,
     tailwindCandidate: item.scenarioCTailwindCandidate ?? false,
     quoteApproxVwap: q?.isApproxVwap ?? false,
@@ -1275,7 +1283,7 @@ export function DayTradeSniperTab() {
             {settings.maxLossPerTradeNtd.toLocaleString('zh-TW')}｜停損距{' '}
             {settings.minStopLossDistPct}%~{settings.maxStopLossDistPct}%｜預估量比 ≥
             {MIN_EST_VOL_RATIO.toFixed(1)}x（≥{MIN_INTRADAY_VOLUME_LOTS}張）｜振幅 ≥1.8%｜劇本 B{' '}
-            {settings.scenarioBEnabled ? '參與鎖定' : '觀察中'}｜劇本 C 逆勢強勢動能觀察中（咬一口就跑）｜劇本 D
+            {settings.scenarioBEnabled ? '參與鎖定' : '觀察中'}｜劇本 C 已降級只記錄驗證（不當正式候選）｜劇本 D
             衝高回落／開低走低放空觀察中（咬一口就跑，放空風險較高）
           </span>
           {!fugleConfigured && !demoMode && (
@@ -1509,18 +1517,14 @@ export function DayTradeSniperTab() {
               <div
                 key={item.candidate.code}
                 className={`rounded-xl border-2 p-3.5 ${
-                  item.scenarioCTailwindCandidate
-                    ? 'border-emerald-400/80 bg-emerald-950/50 text-emerald-100'
-                    : item.nearVwapWatch
+                  item.nearVwapWatch
                       ? 'border-amber-400/70 bg-amber-950/40 text-amber-100'
                       : 'border-violet-400/70 bg-violet-950/50 text-violet-100'
                 }`}
               >
                 <p
                   className={`text-sm font-black ${
-                    item.scenarioCTailwindCandidate
-                      ? 'text-emerald-200'
-                      : item.nearVwapWatch
+                    item.nearVwapWatch
                         ? 'text-amber-200'
                         : 'text-violet-200'
                   }`}
@@ -1531,9 +1535,7 @@ export function DayTradeSniperTab() {
                 <p className="mt-1 text-xs leading-relaxed opacity-90">{item.reason}</p>
                 <p className="mt-1 text-[11px] font-bold opacity-90">{winRateScoreText({ ...item, scenarioId: item.scenarioId })}</p>
                 <p className="mt-1 text-[11px] opacity-70">
-                  {item.scenarioCTailwindCandidate
-                    ? '大盤順風正式候選・不自動下單，進場與否由你決定；訊號開盤即時顯示，不等 09:10 解鎖。'
-                    : item.nearVwapWatch
+                  {item.nearVwapWatch
                       ? '均價附近觀察・未站穩均價，站回均價才算轉強；不參與勝出鎖定。'
                       : '觀察模式・累積樣本驗證中，不參與勝出鎖定；訊號開盤即時顯示，不等 09:10 解鎖。'}
                 </p>
@@ -2348,6 +2350,17 @@ export function DayTradeSniperTab() {
                         <span className="rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] text-sky-300">
                           {rec.scenarioId === 'R' ? '二次掃描' : rec.scenarioId === 'N' ? '對照組' : rec.scenarioId === 'V' ? 'V轉觀察' : `劇本 ${rec.scenarioId ?? '—'}`}・總分 {rec.totalScore}{rec.winRateScore != null ? `・勝率評分 ${rec.winRateScore}（${winRateGradeLabel(rec.winRateGrade)}・觀察等級，樣本累積中）` : ''}
                         </span>
+                        {(rec.excludeFromStats ??
+                          Boolean(rec.isEtf || (rec.stopLossDistPct ?? 0) > 1.2)) && (
+                          <span className="rounded bg-slate-700/80 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300">
+                            不計入正式統計
+                            {rec.excludeReason
+                              ? `（${rec.excludeReason}）`
+                              : rec.isEtf
+                                ? '（ETF）'
+                                : '（停損距>1.2%）'}
+                          </span>
+                        )}
                         {rec.marketLabel && (
                           <span
                             className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${

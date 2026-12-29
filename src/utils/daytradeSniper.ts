@@ -237,7 +237,7 @@ export interface EvaluatedSniperCandidate {
   riskCalc: SniperRiskCalc | null;
   /** 劇本 C 均價附近觀察（跌破均價但乖離 >= -0.3%，未站穩） */
   nearVwapWatch?: boolean;
-  /** 劇本 C 大盤順風且條件全過：升級顯示為順風正式候選（仍不自動下單） */
+  /** 劇本 C 大盤順風且條件全過（2026-12-29 降級：只記錄驗證，不當正式候選推薦） */
   scenarioCTailwindCandidate?: boolean;
 }
 
@@ -640,6 +640,8 @@ export interface SniperHistoryRecord {
   preScore?: number | null;
   candidateRank?: number | null;
   isEtf?: boolean; // ETF 波動小、1.5% 停利常到不了，分開統計
+  excludeFromStats?: boolean; // 2026-12-29：ETF 或停損距>1.2% 只記錄、不計入正式統計
+  excludeReason?: string | null;
   nearVwapWatch?: boolean;
   tailwindCandidate?: boolean;
   scenarioSubtype?: string | null; // D1/D2 或對照組差哪一項
@@ -900,6 +902,16 @@ export function buildPathLogPayload(record: SniperHistoryRecord): Record<string,
     preScore: record.preScore ?? null,
     candidateRank: record.candidateRank ?? null,
     isEtf: record.isEtf ?? false,
+    excludeFromStats:
+      record.excludeFromStats ??
+      Boolean(record.isEtf || (record.stopLossDistPct ?? 0) > 1.2),
+    excludeReason:
+      record.excludeReason ??
+      (record.isEtf
+        ? 'ETF'
+        : (record.stopLossDistPct ?? 0) > 1.2
+          ? '停損距>1.2%'
+          : null),
     nearVwapWatch: record.nearVwapWatch ?? false,
     tailwindCandidate: record.tailwindCandidate ?? false,
     quoteApproxVwap: record.quoteApproxVwap ?? false,
@@ -2024,7 +2036,7 @@ export function evaluateAt0905(
         badgeText: scenarioCNearVwap
           ? '👀 劇本 C 均價附近觀察｜未站穩均價・咬一口就跑'
           : tailwindCandidate
-            ? '✅ 劇本 C 順風正式候選｜強勢動能・咬一口就跑'
+            ? '👀 劇本 C 觀察記錄｜勝率驗證中・不當正式候選'
             : '👀 劇本 C 觀察中｜逆勢強勢動能・咬一口就跑',
         reason:
           `觸發價 ${roundTwStockPrice(currentPrice)}（前日 ${candidate.dayChangePct >= 0 ? '+' : ''}${candidate.dayChangePct.toFixed(2)}%｜預估量比 ${estVolRatio?.toFixed(2) ?? '—'}x` +
@@ -2036,7 +2048,7 @@ export function evaluateAt0905(
           `停利 ${riskCalc.takeProfit}（+1.5% 就走，扣成本淨利約 +NT$ ${riskCalc.estNetProfitNtd.toLocaleString('zh-TW')}/張），` +
           `停損 ${riskCalc.stopLoss}（${scenarioCNearVwap ? '現價 -0.8%' : '跌破均價就走'}），20 分鐘沒續攻就走。` +
           (tailwindCandidate
-            ? '大盤順風且劇本 C 條件全過，升級為順風正式候選（不自動下單，仍須守停損紀律）。'
+            ? '大盤順風且劇本 C 條件全過，但 C 已降級只記錄驗證（60天回測勝率32%），不當正式候選推薦。'
             : '觀察模式不參與鎖定，累積樣本驗證中。'),
         biasPct,
         biasRadar,
