@@ -119,6 +119,53 @@ export const RESCAN_END_ELAPSED_MINUTES = 75; // 10:15
 export const RESCAN_MAX_BIAS_PCT = 2.2; // 乖離超過不追高（與劇本 C 紅燈一致）
 export const RESCAN_TAKE_PROFIT_PCT = 1.5;
 
+// 劇本 R 降級（2026-12-30）：半年回測 480 筆勝率 25.8%、期望值 -0.50%/筆，為三劇本最差；
+// 比照劇本 C 只記錄驗證、不當正式候選，即時提醒只推 A/D。
+// D 最佳候選標記（2026-12-30）：回測組合為 D 放空＋09:15 前觸發＋量比 >= 12＋開盤殺下續跌，
+// 另記停利 2.5%／停損 1.0%／60 分鐘假設口徑（78 筆勝率 48.7%、期望值 +0.20%/筆，前後段都正，
+// 但樣本小、多重篩選有過擬合風險，未實盤驗證，只標記觀察、不改原 D 主判定）。
+// 注意：回測母體另含布林 %B >= 0.5，App 目前無此欄位；標記為近似版，盤後判定須註明 %B 未知。
+export const DBEST_MIN_EST_VOL_RATIO = 12;
+export const DBEST_MAX_ELAPSED_MINUTES = 15; // 09:15 前觸發（elapsed < 15）
+export const DBEST_TAKE_PROFIT_PCT = 2.5;
+export const DBEST_STOP_LOSS_PCT = 1.0;
+export const DBEST_WINDOW_MINUTES = 60;
+
+export type OpeningPatternApprox = '衝上守均價' | '開高被賣下' | '殺下續跌' | '殺下拉回';
+
+/**
+ * 開盤型態近似分類：回測 three_paths.py 用 09:00–09:05 分鐘K的 09:05 收盤 vs 開盤與均價分類
+ * （收盤 < 開盤且收盤 < 均價 = 殺下續跌）。App 即時報價無 09:05 快照，
+ * 這裡以觸發當下現價 vs 開盤與均價近似，欄位名加 Approx 標明不是回測原口徑。
+ */
+export function classifyOpeningPatternApprox(
+  currentPrice: number,
+  open: number,
+  vwap: number
+): OpeningPatternApprox {
+  const up = currentPrice > open;
+  const above = currentPrice >= vwap;
+  if (up && above) return '衝上守均價';
+  if (!up && !above) return '殺下續跌';
+  if (up && !above) return '殺下拉回';
+  return '開高被賣下';
+}
+
+export function isDbestCandidate(input: {
+  scenarioId: SniperScenarioId | null;
+  elapsedMins: number;
+  estVolRatio: number | null;
+  openingPatternApprox: OpeningPatternApprox | null;
+}): boolean {
+  return (
+    input.scenarioId === 'D' &&
+    input.elapsedMins < DBEST_MAX_ELAPSED_MINUTES &&
+    input.estVolRatio !== null &&
+    input.estVolRatio >= DBEST_MIN_EST_VOL_RATIO &&
+    input.openingPatternApprox === '殺下續跌'
+  );
+}
+
 /**
  * 勝率評分（2026-12-28 AI 議會推薦、使用者同意執行）：觸發後用核心 6 項
  * 等權重打分（每項 0~100、總分平均），只當觀察等級累積驗證，
@@ -239,6 +286,10 @@ export interface EvaluatedSniperCandidate {
   nearVwapWatch?: boolean;
   /** 劇本 C 大盤順風且條件全過（2026-12-29 降級：只記錄驗證，不當正式候選推薦） */
   scenarioCTailwindCandidate?: boolean;
+  /** 開盤型態近似分類（觸發當下現價 vs 開盤/均價，非回測 09:05 快照原口徑） */
+  openingPatternApprox?: OpeningPatternApprox | null;
+  /** D 最佳候選標記：D＋09:15 前＋量比>=12＋殺下續跌（近似版，%B 未知，只觀察） */
+  dbestCandidate?: boolean;
 }
 
 export interface HotPoolChange {
@@ -664,6 +715,14 @@ export interface SniperHistoryRecord {
   sectorFlowTag?: string | null; // 資金流入族群：App 無資料 unknown，待 08:30 報告對照
   newsSentimentTag?: string | null; // 消息面：App 無資料 unknown，待 08:30 報告對照
   dayTradingRatioPct?: number | null; // 當沖占比：盤中無資料 null，不假造
+  // D 最佳候選標記（2026-12-30 新增，舊紀錄無此欄位、相容讀取）：
+  // 原 D 主判定（1.5%/0.8%/20分鐘）不變；以下另記 2.5%/1.0%/60分鐘假設口徑供盤後分鐘K判定。
+  openingPatternApprox?: OpeningPatternApprox | null;
+  dbestCandidate?: boolean;
+  dbestTakeProfit?: number | null; // 觸發價 -2.5%（放空回補）
+  dbestStopLoss?: number | null; // 觸發價 +1.0%
+  dbestWindowMinutes?: number | null; // 60
+  dbestPctbKnown?: boolean; // 回測母體含布林 %B>=0.5，App 無此資料，固定 false 標明近似版
 }
 
 const MAX_HISTORY_RECORDS = 200;
@@ -937,6 +996,12 @@ export function buildPathLogPayload(record: SniperHistoryRecord): Record<string,
     sectorFlowTag: record.sectorFlowTag ?? 'unknown',
     newsSentimentTag: record.newsSentimentTag ?? 'unknown',
     dayTradingRatioPct: record.dayTradingRatioPct ?? null,
+    openingPatternApprox: record.openingPatternApprox ?? null,
+    dbestCandidate: record.dbestCandidate ?? false,
+    dbestTakeProfit: record.dbestTakeProfit ?? null,
+    dbestStopLoss: record.dbestStopLoss ?? null,
+    dbestWindowMinutes: record.dbestWindowMinutes ?? null,
+    dbestPctbKnown: record.dbestPctbKnown ?? false,
   };
 }
 
@@ -2071,12 +2136,20 @@ export function evaluateAt0905(
     // 不影響劇本 A/C 與逆風硬鎖定；訊號即時顯示觸發價，不等 09:10 解鎖。放空風險較高。
     if (scenarioId === 'D') {
       const nearDayLow = low > 0 && currentPrice <= low * 1.003;
+      const openingPatternApprox = classifyOpeningPatternApprox(currentPrice, open, vwap);
+      const dbestCandidate = isDbestCandidate({
+        scenarioId,
+        elapsedMins,
+        estVolRatio,
+        openingPatternApprox,
+      });
       return {
         candidate,
         quote,
         status: 'watching',
-        badgeText:
-          scenarioDType === 'D1'
+        badgeText: dbestCandidate
+          ? '⭐ D最佳候選觀察｜殺下續跌＋量比>=12・只標記驗證'
+          : scenarioDType === 'D1'
             ? '👀 劇本 D 觀察中｜衝高回落放空・咬一口就跑'
             : '👀 劇本 D 觀察中｜開低走低放空・咬一口就跑',
         reason:
@@ -2087,6 +2160,9 @@ export function evaluateAt0905(
           `停損 ${riskCalc.stopLoss}（停損距至少 0.8%，最大虧損約 -NT$ ${riskCalc.maxLossNtd.toLocaleString('zh-TW')}/張），` +
           `20 分鐘沒續跌就回補。當天必須買回不能留倉、需先確認券源。` +
           `${nearDayLow ? '⚠ 現價已接近當日低點，追殺容易被反彈巴，宜等反彈再評估。' : ''}` +
+          (dbestCandidate
+            ? `⭐ 符合 D 最佳候選標記（09:15 前觸發、量比 >= 12、開盤殺下續跌近似型態），另記停利 2.5%／停損 1.0%／60 分鐘假設口徑供盤後判定；回測 78 筆期望值 +0.20%/筆但未實盤驗證、布林 %B 未知，只標記觀察不當進場指令。`
+            : '') +
           `觀察模式不參與鎖定，累積樣本驗證中，放空風險較高。`,
         biasPct,
         biasRadar,
@@ -2100,6 +2176,8 @@ export function evaluateAt0905(
         totalScore,
         entryRange: scenarioEntryRange,
         riskCalc,
+        openingPatternApprox,
+        dbestCandidate,
       };
     }
 

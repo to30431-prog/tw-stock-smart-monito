@@ -110,6 +110,8 @@ function buildTriggerFeatures(item: {
   stopLossDistPct: number | null;
   nearVwapWatch?: boolean;
   scenarioCTailwindCandidate?: boolean;
+  openingPatternApprox?: SniperHistoryRecord['openingPatternApprox'];
+  dbestCandidate?: boolean;
   scenarioId?: SniperHistoryRecord['scenarioId'];
 }): Partial<SniperHistoryRecord> {
   const q = item.quote;
@@ -156,6 +158,18 @@ function buildTriggerFeatures(item: {
     ...score,
     newsSentimentTag: 'unknown',
     dayTradingRatioPct: null,
+    openingPatternApprox: item.openingPatternApprox ?? null,
+    dbestCandidate: item.dbestCandidate ?? false,
+    dbestTakeProfit:
+      item.dbestCandidate && q?.currentPrice != null
+        ? Number((q.currentPrice * (1 - 2.5 / 100)).toFixed(2))
+        : null,
+    dbestStopLoss:
+      item.dbestCandidate && q?.currentPrice != null
+        ? Number((q.currentPrice * (1 + 1.0 / 100)).toFixed(2))
+        : null,
+    dbestWindowMinutes: item.dbestCandidate ? 60 : null,
+    dbestPctbKnown: false,
   };
 }
 
@@ -433,7 +447,7 @@ export function DayTradeSniperTab() {
     [decision.evaluated]
   );
 
-  // 09:30 二次掃描突破（觀察模式）：09:30–10:15 評估候選池 20 檔，
+  // 09:30 二次掃描突破（2026-12-30 降級觀察記錄）：09:30–10:15 評估候選池 20 檔，
   // 找 09:12 後才突破均價爆量者；已觸發劇本 C 者排除，避免重複橫幅；最多 1 檔。
   const rescanBreakout = useMemo(() => {
     if (demoMode) return null;
@@ -881,7 +895,7 @@ export function DayTradeSniperTab() {
       code: rescanBreakout.candidate.code,
       name: rescanBreakout.candidate.name,
       scenarioId: 'R',
-      scenarioName: '二次掃描｜09:30後突破均價・咬一口就跑',
+      scenarioName: '二次掃描觀察記錄｜09:30後突破均價・勝率驗證中・不當正式候選',
       entryLow: rescanBreakout.entryRange.low,
       entryHigh: rescanBreakout.entryRange.high,
       stopLoss: rescanBreakout.stopLoss,
@@ -1283,7 +1297,7 @@ export function DayTradeSniperTab() {
             {settings.maxLossPerTradeNtd.toLocaleString('zh-TW')}｜停損距{' '}
             {settings.minStopLossDistPct}%~{settings.maxStopLossDistPct}%｜預估量比 ≥
             {MIN_EST_VOL_RATIO.toFixed(1)}x（≥{MIN_INTRADAY_VOLUME_LOTS}張）｜振幅 ≥1.8%｜劇本 B{' '}
-            {settings.scenarioBEnabled ? '參與鎖定' : '觀察中'}｜劇本 C 已降級只記錄驗證（不當正式候選）｜劇本 D
+            {settings.scenarioBEnabled ? '參與鎖定' : '觀察中'}｜劇本 C/R 已降級只記錄驗證（不當正式候選）｜劇本 D
             衝高回落／開低走低放空觀察中（咬一口就跑，放空風險較高）
           </span>
           {!fugleConfigured && !demoMode && (
@@ -1560,6 +1574,9 @@ export function DayTradeSniperTab() {
                 <p className="mt-1 text-[11px] text-green-200/70">
                   觀察模式・累積樣本驗證中，不參與勝出鎖定；訊號開盤即時顯示，不等 09:10
                   解鎖。放空須確認券源、當天必須買回不能留倉。
+                  {item.dbestCandidate
+                    ? '⭐ D最佳候選只標記驗證（另記 2.5%/1.0%/60分鐘口徑），未實盤驗證不當進場指令。'
+                    : ''}
                 </p>
               </div>
             ))}
@@ -1567,9 +1584,9 @@ export function DayTradeSniperTab() {
         )}
 
         {rescanBreakout && (
-          <div className="mb-4 rounded-xl border-2 border-sky-400/70 bg-sky-950/50 p-3.5 text-sky-100">
-            <p className="text-sm font-black text-sky-200">
-              🔎 二次掃描突破{isMarketHeadwind ? '（逆風觀察）' : ''}：{rescanBreakout.candidate.code}{' '}
+          <div className="mb-4 rounded-xl border-2 border-violet-400/70 bg-violet-950/50 p-3.5 text-violet-100">
+            <p className="text-sm font-black text-violet-200">
+              👀 劇本 R 觀察記錄｜二次掃描突破・勝率驗證中・不當正式候選{isMarketHeadwind ? '（逆風）' : ''}：{rescanBreakout.candidate.code}{' '}
               {rescanBreakout.candidate.name} 現價 {formatPrice(rescanBreakout.quote.currentPrice)}
               （乖離 +{rescanBreakout.biasPct.toFixed(2)}%・量比 {rescanBreakout.estVolRatio.toFixed(2)}x）
             </p>
@@ -1577,13 +1594,13 @@ export function DayTradeSniperTab() {
               09:30 後突破均價 {formatPrice(rescanBreakout.quote.vwap)} 且爆量。觀察區間回測均價附近{' '}
               {formatPrice(rescanBreakout.entryRange.low)} ~ {formatPrice(rescanBreakout.entryRange.high)}，
               停利 {formatPrice(rescanBreakout.takeProfit)}（+1.5%），停損 {formatPrice(rescanBreakout.stopLoss)}；
-              跌破均價失效，20 分鐘沒續攻就走。
+              跌破均價失效，20 分鐘沒續攻就走。R 已降級只記錄驗證（半年回測 480 筆勝率 25.8%、期望值 -0.50%/筆），不當正式候選推薦。
             </p>
             <p className="mt-1 text-[11px] font-bold opacity-90">
               {winRateScoreText({ candidate: rescanBreakout.candidate, quote: rescanBreakout.quote, biasPct: rescanBreakout.biasPct, estVolRatio: rescanBreakout.estVolRatio, earlyVolRatioPct: rescanBreakout.earlyVolRatioPct, scenarioId: 'R' })}
             </p>
             <p className="mt-1 text-[11px] opacity-70">
-              觀察模式・累積樣本驗證中，不參與勝出鎖定、不自動下單{isMarketHeadwind ? '；大盤逆風，僅觀察不進場' : ''}。
+              降級觀察記錄・累積樣本驗證中，不參與勝出鎖定、不自動下單、不推即時提醒{isMarketHeadwind ? '；大盤逆風，僅觀察不進場' : ''}。
             </p>
           </div>
         )}
@@ -2348,8 +2365,13 @@ export function DayTradeSniperTab() {
                           {rec.code} {rec.name}
                         </span>
                         <span className="rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] text-sky-300">
-                          {rec.scenarioId === 'R' ? '二次掃描' : rec.scenarioId === 'N' ? '對照組' : rec.scenarioId === 'V' ? 'V轉觀察' : `劇本 ${rec.scenarioId ?? '—'}`}・總分 {rec.totalScore}{rec.winRateScore != null ? `・勝率評分 ${rec.winRateScore}（${winRateGradeLabel(rec.winRateGrade)}・觀察等級，樣本累積中）` : ''}
+                          {rec.scenarioId === 'R' ? '二次掃描觀察' : rec.scenarioId === 'N' ? '對照組' : rec.scenarioId === 'V' ? 'V轉觀察' : `劇本 ${rec.scenarioId ?? '—'}`}・總分 {rec.totalScore}{rec.winRateScore != null ? `・勝率評分 ${rec.winRateScore}（${winRateGradeLabel(rec.winRateGrade)}・觀察等級，樣本累積中）` : ''}
                         </span>
+                        {rec.dbestCandidate && (
+                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                            ⭐ D最佳候選觀察（2.5%/1.0%/60分另記）
+                          </span>
+                        )}
                         {(rec.excludeFromStats ??
                           Boolean(rec.isEtf || (rec.stopLossDistPct ?? 0) > 1.2)) && (
                           <span className="rounded bg-slate-700/80 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300">
