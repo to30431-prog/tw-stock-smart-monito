@@ -318,21 +318,30 @@ export default function App() {
   const handleUpsertStock = async (payload: UpsertStockPayload) => {
     try {
       await upsertStock(payload);
-      // 強制重新向後端拉取 GET ?action=all 確保卡片價位與現價立即同步
-      const fresh = await fetchAllData();
-      setWatchlist(fresh.watchlist);
-      setCandidates(fresh.candidates);
-      setSettings(fresh.settings);
-      setLastUpdated(formatTaipeiTime());
-
       const normalizedCode = normalizeStockCode(payload.code);
-      const matched = fresh.watchlist.find((item) => item.code === normalizedCode);
-      setSelectedStock({
-        market: matched?.market ?? payload.market,
-        code: normalizedCode,
-        name: matched?.name || payload.name.trim(),
-      });
-      showToast('success', `已儲存 ${matched?.name || payload.name || normalizedCode} 並同步最新價位`);
+      // 已寫入後端後，重新拉取只是同步畫面；拉取失敗/逾時不可讓彈窗無限轉圈，
+      // 也不可誤報儲存失敗（股票其實已加入）。失敗就先關窗提示稍後重新整理。
+      try {
+        const fresh = await fetchAllData();
+        setWatchlist(fresh.watchlist);
+        setCandidates(fresh.candidates);
+        setSettings(fresh.settings);
+        setLastUpdated(formatTaipeiTime());
+        const matched = fresh.watchlist.find((item) => item.code === normalizedCode);
+        setSelectedStock({
+          market: matched?.market ?? payload.market,
+          code: normalizedCode,
+          name: matched?.name || payload.name.trim(),
+        });
+        showToast('success', `已儲存 ${matched?.name || payload.name || normalizedCode} 並同步最新價位`);
+      } catch {
+        setSelectedStock({
+          market: payload.market,
+          code: normalizedCode,
+          name: payload.name.trim(),
+        });
+        showToast('success', `已加入追蹤 ${payload.name || normalizedCode}，畫面同步稍慢，重新整理即可看到`);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : '儲存股票失敗';
       showToast('error', msg);
