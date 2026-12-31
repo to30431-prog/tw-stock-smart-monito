@@ -158,13 +158,29 @@ async function postGas(
   }
 }
 
+async function fetchGasGet(url: string, timeoutMs = 20000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      method: 'GET',
+      redirect: 'follow',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('連線逾時，請稍後再試');
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export async function fetchAllData(): Promise<AllDataResponse> {
   const separator = API_URL.includes('?') ? '&' : '?';
-  const res = await fetch(`${API_URL}${separator}action=all&_t=${Date.now()}`, {
-    method: 'GET',
-    redirect: 'follow',
-    cache: 'no-store',
-  });
+  const res = await fetchGasGet(`${API_URL}${separator}action=all&_t=${Date.now()}`);
   const raw = await parseGasResponse<Record<string, unknown>>(res);
 
   const rawWatchlist = Array.isArray(raw.watchlist) ? raw.watchlist : [];
@@ -187,11 +203,9 @@ export async function fetchAllData(): Promise<AllDataResponse> {
 
 export async function refreshWatchlistQuotes(): Promise<WatchlistItem[]> {
   const separator = API_URL.includes('?') ? '&' : '?';
-  const res = await fetch(`${API_URL}${separator}action=watchlist&refresh=1&_t=${Date.now()}`, {
-    method: 'GET',
-    redirect: 'follow',
-    cache: 'no-store',
-  });
+  const res = await fetchGasGet(
+    `${API_URL}${separator}action=watchlist&refresh=1&_t=${Date.now()}`
+  );
   const raw = await parseGasResponse<unknown>(res);
 
   let list: unknown[] = [];
